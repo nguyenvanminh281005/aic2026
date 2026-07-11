@@ -1,3 +1,7 @@
+import logging
+# Suppress Hugging Face configuration warnings about token IDs (e.g. bos_token_id/eos_token_id out of vocabulary)
+logging.getLogger("transformers.configuration_utils").setLevel(logging.ERROR)
+
 import torch
 from PIL import Image
 from transformers import SiglipModel, SiglipImageProcessor, SiglipTokenizer
@@ -28,7 +32,8 @@ class SigLIPService(BaseAIModel):
         
         inputs = self.image_processor(images=image, return_tensors="pt").to(self.device)
         with torch.no_grad():
-            image_features = self._model.get_image_features(**inputs)
+            outputs = self._model.get_image_features(**inputs)
+            image_features = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs
         
         # Normalize embedding
         image_features = image_features / image_features.norm(p=2, dim=-1, keepdim=True)
@@ -40,7 +45,8 @@ class SigLIPService(BaseAIModel):
 
         inputs = self.tokenizer(text=[text], padding="max_length", return_tensors="pt").to(self.device)
         with torch.no_grad():
-            text_features = self._model.get_text_features(**inputs)
+            outputs = self._model.get_text_features(**inputs)
+            text_features = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs
         
         # Normalize embedding
         text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)

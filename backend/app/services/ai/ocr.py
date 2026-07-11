@@ -1,62 +1,52 @@
-from typing import List, Tuple, Union, Dict, Any
+import os
+# Suppress NotImplementedError for oneDNN/MKLDNN in PaddlePaddle new executor
+os.environ['PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT'] = '0'
+
+from typing import List, Tuple, Union
 import numpy as np
 from PIL import Image
 from paddleocr import PaddleOCR
-from vietocr.tool.predictor import Predictor
-from vietocr.tool.config import Cfg
 from backend.app.services.ai.base import BaseAIModel
 from loguru import logger
 
 class OCRService(BaseAIModel):
-    def __init__(self, lang: str = 'vi', use_angle_cls: bool = True, vietocr_config: str = 'vgg_transformer'):
+    def __init__(self, lang: str = 'vi', use_angle_cls: bool = True):
         super().__init__()
         self.lang = lang
         self.use_angle_cls = use_angle_cls
-        self.vietocr_config = vietocr_config
-        self._recognizer = None
 
     def load_model(self):
-        """Load PaddleOCR detector and VietOCR recognizer."""
+        """Load PaddleOCR detector and recognizer with Vietnamese language support."""
         if not self.is_loaded:
-            logger.info(f"Loading PaddleOCR detector with lang={self.lang} on {self.device}")
+            logger.info(f"Loading PaddleOCR with lang={self.lang} on {self.device}")
             try:
-                # PaddleOCR for text detection only
-                use_gpu = (self.device == 'cuda')
                 self._model = PaddleOCR(
                     use_angle_cls=self.use_angle_cls, 
-                    lang=self.lang,)
-                logger.info(f"PaddleOCR detector loaded successfully on {self.device}.")
-                
-                # Load VietOCR for text recognition
-                logger.info(f"Loading VietOCR recognizer ({self.vietocr_config}) on {self.device}")
-                cfg = Cfg.load_config_from_name(self.vietocr_config)
-                cfg['device'] = self.device
-                cfg['cnn']['pretrained'] = False  # Will use downloaded weights from from_pretrained
-                cfg['predictor']['beamsearch'] = False  # Faster inference
-                self._recognizer = Predictor(cfg)
-                logger.info(f"VietOCR recognizer loaded successfully on {self.device}.")
-                
+                    lang=self.lang
+                )
+                logger.info(f"PaddleOCR loaded successfully on {self.device}.")
             except Exception as e:
-                logger.error(f"Failed to load OCR models: {e}")
+                logger.error(f"Failed to load PaddleOCR model: {e}")
                 raise e
 
-    def _sort_boxes(self, boxes: List) -> List:
+    def _sort_lines(self, lines_data: List[Tuple[List, str, float]]) -> List[Tuple[List, str, float]]:
         """
-        Sort detected boxes from top-to-bottom, left-to-right for natural reading order.
+        Sort detected lines (box, text, confidence) from top-to-bottom, left-to-right for natural reading order.
         Groups boxes into lines based on vertical overlap, then sorts each line horizontally.
         """
-        if not boxes:
+        if not lines_data:
             return []
         
         # Sort by y_min first to facilitate line grouping
-        boxes = sorted(boxes, key=lambda x: np.min(np.array(x)[:, 1]))
+        lines_data = sorted(lines_data, key=lambda x: np.min(np.array(x[0])[:, 1]))
         
-        sorted_boxes = []
-        line_boxes = [boxes[0]]
+        sorted_lines = []
+        current_line = [lines_data[0]]
         
-        for i in range(1, len(boxes)):
-            box = boxes[i]
-            prev_box = line_boxes[-1]
+        for i in range(1, len(lines_data)):
+            item = lines_data[i]
+            box = item[0]
+            prev_box = current_line[-1][0]
             
             # Calculate vertical positions
             y1_min, y1_max = np.min(np.array(prev_box)[:, 1]), np.max(np.array(prev_box)[:, 1])
@@ -68,114 +58,84 @@ class OCRService(BaseAIModel):
             
             # If vertical overlap is significant, they are on the same line
             if overlap > min(h1, h2) * 0.5:
-                line_boxes.append(box)
+                current_line.append(item)
             else:
                 # Sort current line by x_min (left to right)
-                line_boxes.sort(key=lambda x: np.min(np.array(x)[:, 0]))
-                sorted_boxes.extend(line_boxes)
-                line_boxes = [box]
+                current_line.sort(key=lambda x: np.min(np.array(x[0])[:, 0]))
+                sorted_lines.extend(current_line)
+                current_line = [item]
         
         # Don't forget the last line
-        if line_boxes:
-            line_boxes.sort(key=lambda x: np.min(np.array(x)[:, 0]))
-            sorted_boxes.extend(line_boxes)
+        if current_line:
+            current_line.sort(key=lambda x: np.min(np.array(x[0])[:, 0]))
+            sorted_lines.extend(current_line)
         
-        return sorted_boxes
-
-    def _crop_box(self, image: Image.Image, box: List, padding: int = 5) -> Image.Image:
-        """Crop image region based on detected box coordinates with better preprocessing."""
-        pts = np.array(box, dtype=np.int32)
-        x_min = max(0, int(np.min(pts[:, 0])) - padding)
-        y_min = max(0, int(np.min(pts[:, 1])) - padding)
-        x_max = min(image.width, int(np.max(pts[:, 0])) + padding)
-        y_max = min(image.height, int(np.max(pts[:, 1])) + padding)
-        
-        if x_max <= x_min or y_max <= y_min:
-            return None
-        
-        cropped = image.crop((x_min, y_min, x_max, y_max))
-        
-        # Ensure minimum height for better recognition
-        if cropped.height < 32:
-            new_width = int(cropped.width * (32 / cropped.height))
-            cropped = cropped.resize((new_width, 32), Image.LANCZOS)
-        
-        return cropped
+        return sorted_lines
 
     def extract_text(self, image: Union[Image.Image, np.ndarray]) -> List[Tuple[str, float]]:
         """
-        Extract text from an image using 2-step pipeline:
-        1. Detect text boxes with PaddleOCR
-        2. Recognize text in each box with VietOCR
-        3. Sort boxes in reading order (top-to-bottom, left-to-right)
+        Extract text from an image using PaddleOCR with Vietnamese language support.
         
         Returns a list of tuples: (text_content, confidence_score)
         """
         self.check_loaded()
         
-        # Convert to PIL Image if needed
-        if isinstance(image, np.ndarray):
-            image = Image.fromarray(image)
-        elif not isinstance(image, Image.Image):
+        # Convert to numpy array and ensure 3-channel RGB
+        if isinstance(image, Image.Image):
+            img_np = np.array(image.convert('RGB'))
+        elif isinstance(image, np.ndarray):
+            if len(image.shape) == 2:
+                img_np = np.stack([image]*3, axis=-1)
+            elif len(image.shape) == 3 and image.shape[2] == 4:
+                img_np = image[:, :, :3]
+            else:
+                img_np = image
+        else:
             raise ValueError("Input must be PIL Image or numpy array")
         
-        # Step 1: Detect text boxes with PaddleOCR
-        img_np = np.array(image)
-        logger.debug("Running PaddleOCR detection...")
+        logger.debug("Running PaddleOCR detection and recognition...")
         
         try:
-            # Use full OCR but only take the box coordinates, ignore PaddleOCR's text recognition
             dt_result = self._model.ocr(img_np)
         except Exception as e:
-            logger.error(f"PaddleOCR detection failed: {e}")
+            logger.error(f"PaddleOCR failed: {e}")
             return []
         
-        # Extract boxes from result
-        boxes = []
-        if isinstance(dt_result, list) and len(dt_result) > 0:
-            res_obj = dt_result[0]
-            if isinstance(res_obj, list):
-                # Standard OCR result format: [[[box], (text, conf)], ...]
-                # Extract only the boxes
-                boxes = [item[0] for item in res_obj if len(item) > 0]
-            elif isinstance(res_obj, dict) or hasattr(res_obj, 'keys'):
-                # PaddleX dict format
-                dt_boxes = res_obj.get('dt_polys') if isinstance(res_obj, dict) else getattr(res_obj, 'dt_polys', None)
-                if dt_boxes is None:
-                    dt_boxes = res_obj.get('dt_boxes') if isinstance(res_obj, dict) else getattr(res_obj, 'dt_boxes', None)
-                if dt_boxes is not None:
-                    boxes = dt_boxes
-        
-        if not boxes:
-            logger.info("No text boxes detected in image")
-            return []
-        
-        logger.debug(f"Detected {len(boxes)} text boxes")
-        
-        # Step 2: Sort boxes in reading order
-        sorted_boxes = self._sort_boxes(boxes)
-        
-        # Step 3: Recognize text in each box with VietOCR
-        extracted_data = []
-        for box in sorted_boxes:
-            crop = self._crop_box(image, box, padding=5)
-            if crop is None:
-                continue
-            
-            try:
-                text = self._recognizer.predict(crop)
-                # VietOCR doesn't return confidence, use 1.0 as placeholder
-                confidence = 1.0
+        # Extract lines: (box, text, confidence)
+        lines_data = []
+        if isinstance(dt_result, list) and len(dt_result) > 0 and dt_result[0] is not None:
+            res_dict = dt_result[0]
+            if isinstance(res_dict, dict):
+                rec_texts = res_dict.get('rec_texts', [])
+                rec_scores = res_dict.get('rec_scores', [])
+                dt_polys = res_dict.get('dt_polys') or res_dict.get('dt_boxes') or []
                 
-                # Filter out very short or nonsensical results
-                if text and len(text.strip()) > 0:
-                    extracted_data.append((text, confidence))
-                    logger.debug(f"Recognized: {text}")
-            except Exception as e:
-                logger.warning(f"Failed to recognize text in box: {e}")
-                continue
+                # Match them up by index
+                for i in range(min(len(rec_texts), len(dt_polys))):
+                    box = dt_polys[i]
+                    text = rec_texts[i]
+                    confidence = rec_scores[i] if i < len(rec_scores) else 1.0
+                    if text and len(text.strip()) > 0:
+                        lines_data.append((box, text, confidence))
+            elif isinstance(res_dict, list):
+                # Fallback to standard list of lists format if returned
+                for line in res_dict:
+                    box = line[0]
+                    text, confidence = line[1]
+                    if text and len(text.strip()) > 0:
+                        lines_data.append((box, text, confidence))
         
-        return extracted_data
+        if not lines_data:
+            logger.info("No text detected in image")
+            return []
+        
+        logger.debug(f"Detected {len(lines_data)} text regions")
+        
+        # Sort detected text regions in reading order
+        sorted_lines = self._sort_lines(lines_data)
+        
+        # Return only (text, confidence) tuples
+        return [(text, confidence) for _, text, confidence in sorted_lines]
 
     def predict(self, input_data):
         if isinstance(input_data, (Image.Image, np.ndarray)):

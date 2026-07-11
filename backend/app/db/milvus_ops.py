@@ -1,11 +1,4 @@
-from pymilvus import (
-    connections,
-    utility,
-    FieldSchema,
-    CollectionSchema,
-    DataType,
-    Collection,
-)
+from pymilvus import MilvusClient, DataType
 from backend.app.core.config import settings
 from loguru import logger
 import time
@@ -18,15 +11,15 @@ class MilvusService:
         self.port = settings.MILVUS_PORT
         self.collection_name = "video_collection"
         self.dim = 1152 # Dimension for siglip-so400m
-        self.collection = None
+        self.client = None
         self.executor = ThreadPoolExecutor(max_workers=10) # For non-blocking IO
 
     def connect(self):
-        """Connect to Milvus Database with retry logic."""
+        """Connect to Milvus Database with retry logic using MilvusClient."""
         retry_count = 3
         for i in range(retry_count):
             try:
-                connections.connect("default", host=self.host, port=self.port, timeout=10)
+                self.client = MilvusClient(uri=f"http://{self.host}:{self.port}", timeout=10)
                 logger.info(f"Connected to Milvus at {self.host}:{self.port}")
                 return
             except Exception as e:
@@ -38,51 +31,71 @@ class MilvusService:
         raise ConnectionError("Could not connect to Milvus")
 
     def create_collection(self):
-        """Create collection if not exists following the specific schema."""
-        if utility.has_collection(self.collection_name):
-            self.collection = Collection(self.collection_name)
+        """Create collection if not exists following the specific schema using MilvusClient."""
+        if self.client is None:
+            self.connect()
+
+        if self.client.has_collection(self.collection_name):
             logger.info(f"Collection {self.collection_name} already exists.")
             return
 
         logger.info(f"Creating collection {self.collection_name}...")
         
-        # Define fields according to rules
-        fields = [
-            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=True),
-            FieldSchema(name="video_source", dtype=DataType.VARCHAR, max_length=512, description="Video path or ID"),
-            FieldSchema(name="shot_id", dtype=DataType.VARCHAR, max_length=256, description="Shot ID"),
-            FieldSchema(name="frame_idx", dtype=DataType.INT64, description="Frame index"),
-            FieldSchema(name="start_time", dtype=DataType.FLOAT, description="Start time in seconds"),
-            FieldSchema(name="end_time", dtype=DataType.FLOAT, description="End time in seconds"),
-            FieldSchema(name="visual_embedding", dtype=DataType.FLOAT_VECTOR, dim=self.dim, description="SigLIP embedding"),
-            FieldSchema(name="ocr_text", dtype=DataType.VARCHAR, max_length=8192, description="OCR Text"),
-            FieldSchema(name="asr_text", dtype=DataType.VARCHAR, max_length=8192, description="ASR Text"),
-            FieldSchema(name="detected_objects", dtype=DataType.VARCHAR, max_length=2048, description="Detected objects JSON/List"),
-            FieldSchema(name="metadata", dtype=DataType.JSON, nullable=True, description="Additional metadata")
-        ]
+        # Define fields using MilvusClient's schema API
+        schema = self.client.create_schema(
+            auto_id=True,
+            enable_dynamic_field=False,
+            description="Video Frames/Shots Multi-modal Collection"
+        )
         
-        schema = CollectionSchema(fields, description="Video Frames/Shots Multi-modal Collection", enable_dynamic_field=False)
-        self.collection = Collection(self.collection_name, schema)
+        schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True, auto_id=True)
+        schema.add_field(field_name="video_source", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="shot_id", datatype=DataType.VARCHAR, max_length=256)
+        schema.add_field(field_name="frame_idx", datatype=DataType.INT64)
+        schema.add_field(field_name="start_time", datatype=DataType.FLOAT)
+        schema.add_field(field_name="end_time", datatype=DataType.FLOAT)
+        schema.add_field(field_name="visual_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.dim)
+        schema.add_field(field_name="ocr_text", datatype=DataType.VARCHAR, max_length=8192)
+        schema.add_field(field_name="asr_text", datatype=DataType.VARCHAR, max_length=8192)
+        schema.add_field(field_name="detected_objects", datatype=DataType.VARCHAR, max_length=2048)
+        schema.add_field(field_name="metadata", datatype=DataType.JSON)
+        
+        self.client.create_collection(
+            collection_name=self.collection_name,
+            schema=schema
+        )
         
         # Create Indices
         self.create_index()
         logger.info(f"Collection {self.collection_name} created successfully.")
 
     def create_index(self):
-        """Create indices for embedding and scalar fields."""
-        if self.collection:
+        """Create indices for embedding and scalar fields using MilvusClient."""
+        if self.client:
+            index_params = self.client.prepare_index_params()
+            
             # Visual Embedding Index (HNSW)
-            index_params = {
-                "metric_type": "COSINE", 
-                "index_type": "HNSW",
-                "params": {"M": 16, "efConstruction": 200}
-            }
-            self.collection.create_index(field_name="visual_embedding", index_params=index_params)
+            index_params.add_index(
+                field_name="visual_embedding",
+                metric_type="COSINE", 
+                index_type="HNSW",
+                params={"M": 16, "efConstruction": 200}
+            )
             
             # Scalar Indices (INVERTED for text search)
-            self.collection.create_index(field_name="ocr_text", index_params={"index_type": "INVERTED"})
-            self.collection.create_index(field_name="asr_text", index_params={"index_type": "INVERTED"})
+            index_params.add_index(
+                field_name="ocr_text",
+                index_type="INVERTED"
+            )
+            index_params.add_index(
+                field_name="asr_text",
+                index_type="INVERTED"
+            )
             
+            self.client.create_index(
+                collection_name=self.collection_name,
+                index_params=index_params
+            )
             logger.info("Indices created for visual_embedding, ocr_text, and asr_text.")
 
     def insert_data(self, data: list):
@@ -90,26 +103,26 @@ class MilvusService:
         Insert data into Milvus.
         data: list of dictionaries.
         """
-        if self.collection is None:
-            self.collection = Collection(self.collection_name)
+        if self.client is None:
+            self.connect()
 
         try:
-            mr = self.collection.insert(data)
-            self.collection.flush()
-            logger.info(f"Inserted {len(data)} entities. IDs: {mr.primary_keys[:5]}...")
-            return mr.primary_keys
+            res = self.client.insert(collection_name=self.collection_name, data=data)
+            self.client.flush(self.collection_name)
+            logger.info(f"Inserted {len(data)} entities. IDs: {res.get('ids', [])[:5]}...")
+            return res.get("ids", [])
         except Exception as e:
             logger.error(f"Failed to insert data: {e}")
             raise e
 
     async def search_vectors(self, vectors, top_k=10, expr=None):
         """
-        Async search for similar vectors with optional filtering.
+        Async search for similar vectors with optional filtering using MilvusClient.
         """
-        if self.collection is None:
-            self.collection = Collection(self.collection_name)
+        if self.client is None:
+            self.connect()
         
-        self.collection.load()
+        self.client.load_collection(self.collection_name)
         
         search_params = {
             "metric_type": "COSINE",
@@ -120,12 +133,13 @@ class MilvusService:
         loop = asyncio.get_running_loop()
         
         def _search():
-            return self.collection.search(
+            return self.client.search(
+                collection_name=self.collection_name,
                 data=vectors, 
                 anns_field="visual_embedding", 
-                param=search_params, 
+                search_params=search_params, 
                 limit=top_k, 
-                expr=expr,
+                filter=expr,
                 output_fields=["video_source", "start_time", "ocr_text", "asr_text", "metadata"]
             )
             

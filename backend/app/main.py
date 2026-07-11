@@ -13,7 +13,7 @@ async def lifespan(app: FastAPI):
     # Load models on startup
     siglip_service.load_model()
     beit3_service.load_model()
-    ocr_service.load_model()
+    ocr_service.load_model()  
     asr_service.load_model()
     
     # Connect to DB
