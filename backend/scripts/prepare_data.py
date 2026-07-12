@@ -74,7 +74,7 @@ def get_skip_duration(video_name: str) -> float:
 
 def find_scenes(video_path, threshold=27.0):
     """Detect scenes in a video using PySceneDetect."""
-    video = open_video(video_path)
+    video = open_video(video_path, backend='pyav')
     scene_manager = SceneManager()
     scene_manager.add_detector(ContentDetector(threshold=threshold))
     scene_manager.detect_scenes(video)
@@ -84,16 +84,25 @@ def find_scenes(video_path, threshold=27.0):
 def extract_frame(video_path, timestamp_sec):
     """Extract a frame at a specific timestamp."""
     cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        return None
+    if cap.isOpened():
+        cap.set(cv2.CAP_PROP_POS_MSEC, timestamp_sec * 1000)
+        ret, frame = cap.read()
+        cap.release()
+        if ret:
+            return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) # Convert to RGB for PIL
     
-    # Set position
-    cap.set(cv2.CAP_PROP_POS_MSEC, timestamp_sec * 1000)
-    ret, frame = cap.read()
-    cap.release()
-    
-    if ret:
-        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) # Convert to RGB for PIL
+    # Fallback to PyAV (e.g., for AV1 videos which OpenCV fails to decode)
+    try:
+        import av
+        container = av.open(video_path)
+        stream = container.streams.video[0]
+        pts = int(timestamp_sec / stream.time_base)
+        container.seek(pts, stream=stream)
+        for frame in container.decode(video=0):
+            return frame.to_ndarray(format='rgb24')
+    except Exception as e:
+        logger.error(f"PyAV frame extraction fallback failed for {video_path}: {e}")
+        
     return None
 
 def load_services():
