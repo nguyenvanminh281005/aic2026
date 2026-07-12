@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from backend.app.api.v1.endpoints import search, ingest, media
 from backend.app.core.config import settings
 from backend.app.services.ai.siglip import siglip_service
@@ -33,11 +34,19 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 @app.get("/")
 async def root():
     return {"message": "Welcome to Video Retrieval API"}
 
-app.include_router(search.router, prefix="/api/v1/search", tags=["search"])
+app.include_router(search.router, tags=["search"])
 app.include_router(ingest.router, prefix="/api/v1/ingest", tags=["ingest"])
 app.include_router(media.router, tags=["media"])
 

@@ -140,7 +140,7 @@ class MilvusService:
                 search_params=search_params, 
                 limit=top_k, 
                 filter=expr,
-                output_fields=["video_source", "start_time", "ocr_text", "asr_text", "metadata"]
+                output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
             )
             
         try:
