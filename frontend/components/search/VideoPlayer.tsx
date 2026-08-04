@@ -3,6 +3,9 @@
 import { useRef, useEffect } from "react";
 const API_BASE_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
 
+// Configure the seek step time in seconds (e.g. 0.5s)
+const SEEK_STEP = 0.5;
+
 interface VideoPlayerProps {
   videoId: string;
   timestamp: string | number;
@@ -49,27 +52,35 @@ export default function VideoPlayer({
 
   // Custom keyboard controls
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const playSecond = 0.5;
-
     const handleKeyDown = (e: KeyboardEvent) => {
+      const video = videoRef.current;
       if (!video) return;
+      
+      // Ignore if typing in input/textarea/contenteditable
+      const target = e.target as HTMLElement;
+      if (
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable
+      ) {
+        return;
+      }
       
       switch(e.key) {
         case "ArrowLeft":
           e.preventDefault();
-          video.currentTime = Math.max(0, video.currentTime - playSecond);
+          video.currentTime = Math.max(0, video.currentTime - SEEK_STEP);
           break;
         case "ArrowRight":
           e.preventDefault();
-          video.currentTime = Math.min(video.duration, video.currentTime + playSecond);
+          video.currentTime = Math.min(video.duration, video.currentTime + SEEK_STEP);
           break;
         case " ": // Space bar
           e.preventDefault();
           if (video.paused) {
-            video.play();
+            video.play().catch(err => {
+              if (err.name !== 'AbortError') console.error('Play error:', err);
+            });
           } else {
             video.pause();
           }
@@ -98,7 +109,36 @@ export default function VideoPlayer({
     return () => {
       video.removeEventListener("timeupdate", handleTimeUpdate);
     };
-  }, [onTimeUpdate]);
+  }, [onTimeUpdate, videoId]);
+
+  const handleVideoKeyDown = (e: React.KeyboardEvent<HTMLVideoElement>) => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    switch (e.key) {
+      case "ArrowLeft":
+        e.preventDefault();
+        e.stopPropagation();
+        video.currentTime = Math.max(0, video.currentTime - SEEK_STEP);
+        break;
+      case "ArrowRight":
+        e.preventDefault();
+        e.stopPropagation();
+        video.currentTime = Math.min(video.duration, video.currentTime + SEEK_STEP);
+        break;
+      case " ": // Space bar
+        e.preventDefault();
+        e.stopPropagation();
+        if (video.paused) {
+          video.play().catch(err => {
+            if (err.name !== 'AbortError') console.error('Play error:', err);
+          });
+        } else {
+          video.pause();
+        }
+        break;
+    }
+  };
 
   const videoUrl = `${API_BASE_URL}/videos/${videoId}.mp4`;
 
@@ -106,6 +146,7 @@ export default function VideoPlayer({
     <video
       ref={videoRef}
       src={videoUrl}
+      onKeyDown={handleVideoKeyDown}
       controls
       controlsList="nodownload"
       className={`rounded-lg ${className}`}
@@ -114,6 +155,10 @@ export default function VideoPlayer({
         // Force controls to always show
         /* @ts-ignore */
         '--video-controls-display': 'flex'
+      }}
+      onError={(e) => {
+        // Suppress the AbortError overlay in Next.js when src changes rapidly
+        console.warn("Video load aborted or error:", e);
       }}
       onLoadedMetadata={(e) => {
         // Force controls to be visible
