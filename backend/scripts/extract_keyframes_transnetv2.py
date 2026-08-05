@@ -10,16 +10,16 @@ which produces: transnetv2/inference-pytorch/transnetv2-pytorch-weights.pth
 
 Usage:
     # Single video
-    python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4
-    python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4 --threshold 0.3
+    python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4 --output_dir ../data_aic/keyframes --threshold 0.3
+    python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4 --output_dir ../data_aic/keyframes --threshold 0.3
     # Specific subfolder inside VIDEO_DIR
-    python scripts/extract_keyframes_transnetv2.py --folder Videos_K01
+    python scripts/extract_keyframes_transnetv2.py --folder Videos_K01 --output_dir ../data_aic/keyframes --threshold 0.3
 
     # Arbitrary directory (recursive)
-    python scripts/extract_keyframes_transnetv2.py --dir /path/to/videos/
+    python scripts/extract_keyframes_transnetv2.py --dir /path/to/videos/ --output_dir ../data_aic/keyframes --threshold 0.3
 
     # Entire configured VIDEO_DIR
-    python scripts/extract_keyframes_transnetv2.py --all
+    python scripts/extract_keyframes_transnetv2.py --all --output_dir ../data_aic/keyframes --threshold 0.3
 
 TransNetV2 repo: https://github.com/soCzech/TransNetV2
 """
