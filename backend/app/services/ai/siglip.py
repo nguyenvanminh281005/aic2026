@@ -27,17 +27,33 @@ class SigLIPService(BaseAIModel):
             logger.info("SigLIP model loaded successfully.")
 
     def get_image_embedding(self, image: Image.Image):
-        """Generate embedding for a single image."""
+        """Generate normalized embedding for a single PIL image."""
         self.check_loaded()
-        
         inputs = self.image_processor(images=image, return_tensors="pt").to(self.device)
         with torch.no_grad():
             outputs = self._model.get_image_features(**inputs)
             image_features = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs
-        
-        # Normalize embedding
         image_features = image_features / image_features.norm(p=2, dim=-1, keepdim=True)
         return image_features.cpu().numpy().flatten()
+
+    def get_image_embeddings_batch(self, images: list):
+        """
+        Generate normalized embeddings for a batch of PIL images in a single GPU call.
+
+        Args:
+            images: list of PIL.Image.Image objects.
+
+        Returns:
+            np.ndarray of shape (N, embedding_dim), L2-normalized.
+        """
+        self.check_loaded()
+        import numpy as np
+        inputs = self.image_processor(images=images, return_tensors="pt").to(self.device)
+        with torch.no_grad():
+            outputs = self._model.get_image_features(**inputs)
+            features = outputs.pooler_output if hasattr(outputs, "pooler_output") else outputs
+        features = features / features.norm(p=2, dim=-1, keepdim=True)
+        return features.cpu().numpy()  # (N, dim)
 
     def get_text_embedding(self, text: str):
         """Generate embedding for a search query text."""
