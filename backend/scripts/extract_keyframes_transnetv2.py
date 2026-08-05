@@ -11,7 +11,7 @@ which produces: transnetv2/inference-pytorch/transnetv2-pytorch-weights.pth
 Usage:
     # Single video
     python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4
-
+    python scripts/extract_keyframes_transnetv2.py --video_path /path/to/video.mp4 --threshold 0.3
     # Specific subfolder inside VIDEO_DIR
     python scripts/extract_keyframes_transnetv2.py --folder Videos_K01
 
