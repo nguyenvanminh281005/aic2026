@@ -15,8 +15,8 @@ Two-phase keyframe extraction pipeline:
                 + represent_weight  * representativeness  (mean cosine-sim to peers)
       Save the highest-scoring frame as the shot's keyframe.
 
-      → Only ONE SigLIP batch-call per shot (n_candidates frames at once),
-        reducing SigLIP calls by ~10–50× compared to per-frame approaches.
+      → Only ONE SigLIP2 batch-call per shot (n_candidates frames at once),
+        reducing SigLIP2 calls by ~10–50× compared to per-frame approaches.
 
 Usage:
     # Single video
@@ -313,11 +313,11 @@ def score_and_pick_best(
     sharp_max = sharpness_vals.max()
     sharp_norm = (sharpness_vals / sharp_max) if sharp_max > 0 else np.zeros_like(sharpness_vals)
 
-    # ---- SigLIP representativeness ----
+    # ---- SigLIP2 representativeness ----
     if len(pil_images) == 1:
         represent_norm = np.array([1.0], dtype=np.float32)
     else:
-        embeddings = siglip_service.get_image_embeddings_batch(pil_images)  # (N, dim)
+        embeddings = siglip_service.get_image_embeddings_batch(pil_images)  # (N, dim) — SigLIP2
         # sim_matrix[i,j] = cosine_similarity(emb_i, emb_j) — all normalized so dot product works
         sim_matrix = embeddings @ embeddings.T  # (N, N)
         np.fill_diagonal(sim_matrix, 0.0)
@@ -489,7 +489,7 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Two-phase keyframe extraction: PySceneDetect + SigLIP scoring.",
+        description="Two-phase keyframe extraction: PySceneDetect + SigLIP2 scoring.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Phase 1 — scene_threshold guide:
@@ -498,10 +498,10 @@ Phase 1 — scene_threshold guide:
   40  → coarse (only hard cuts)             → fewer shots
 
 Phase 2 — sharpness_weight guide:
-  0.0 → pure SigLIP representativeness (most semantically central frame)
+  0.0 → pure SigLIP2 representativeness (most semantically central frame)
   0.3 → default (light sharpness preference, mostly semantic)
   0.7 → heavily prefer sharp frames (may sacrifice semantic centrality)
-  1.0 → pure sharpness (fastest, ignores SigLIP entirely)
+  1.0 → pure sharpness (fastest, ignores SigLIP2 entirely)
         """,
     )
 
@@ -528,7 +528,7 @@ Phase 2 — sharpness_weight guide:
                         help="Candidate frames sampled per shot (default: 5).")
     parser.add_argument("--sharpness_weight", type=float, default=0.3,
                         help="Sharpness weight in combined score 0–1 (default: 0.3). "
-                             "0 = pure SigLIP representativeness, 1 = pure sharpness.")
+                             "0 = pure SigLIP2 representativeness, 1 = pure sharpness.")
     parser.add_argument("--min_shot_frames", type=int, default=15,
                         help="Shots shorter than this use only 1 candidate (default: 15).")
     parser.add_argument("--no_json", action="store_true",
@@ -536,11 +536,11 @@ Phase 2 — sharpness_weight guide:
 
     args = parser.parse_args()
 
-    # Load SigLIP once (skip if pure-sharpness mode)
+    # Load SigLIP2 once (skip if pure-sharpness mode)
     if args.sharpness_weight < 1.0:
         siglip_service.load_model()
     else:
-        logger.info("sharpness_weight=1.0 → SigLIP disabled, using sharpness only.")
+        logger.info("sharpness_weight=1.0 → SigLIP2 disabled, using sharpness only.")
 
     kw = _common_kwargs(args)
 
