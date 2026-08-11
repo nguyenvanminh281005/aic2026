@@ -293,12 +293,17 @@ async def get_video_metadata(video_name: str):
     if not video_path or not os.path.exists(video_path):
         raise HTTPException(status_code=404, detail="Video not found")
         
-    cap = cv2.VideoCapture(video_path)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080
-    cap.release()
+    import decord
+    vr = decord.VideoReader(video_path)
+    fps = vr.get_avg_fps()
+    frame_count = len(vr)
+    # Getting width and height from the first frame or metadata might require inspecting the shape
+    # decord returns frames of shape (H, W, C)
+    if frame_count > 0:
+        first_frame = vr[0]
+        height, width, _ = first_frame.shape
+    else:
+        width, height = 1920, 1080
     
     duration = frame_count / fps if fps else 0.0
     

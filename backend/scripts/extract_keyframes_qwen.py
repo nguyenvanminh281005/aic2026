@@ -118,14 +118,9 @@ def get_skip_duration(video_name: str) -> float:
 
 def get_video_info(video_path: str):
     """Return (total_frames: int, fps: float)."""
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video: {video_path}")
-        fps          = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-    return total_frames, fps
+    import decord
+    vr = decord.VideoReader(video_path)
+    return len(vr), vr.get_avg_fps()
 
 
 def read_frame_at(video_path: str, frame_idx: int):
@@ -133,15 +128,13 @@ def read_frame_at(video_path: str, frame_idx: int):
     Read a single frame by index. Returns (bgr_frame, rgb_pil_image) or (None, None).
     BGR kept separately so we can compute Laplacian sharpness without re-converting.
     """
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ret, bgr = cap.read()
-        cap.release()
-    if not ret or bgr is None:
-        return None, None
-    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    return bgr, Image.fromarray(rgb)
+    import decord
+    vr = decord.VideoReader(video_path)
+    if frame_idx < len(vr):
+        rgb = vr[frame_idx].asnumpy()
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return bgr, Image.fromarray(rgb)
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -175,37 +168,33 @@ def detect_shots_histogram(video_path: str, threshold: float = 0.35, skip_frames
     Fallback shot detector using per-frame HSV colour-histogram Bhattacharyya distance.
     Returns list of (start_frame, end_frame) tuples and fps.
     """
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video: {video_path}")
+    import decord
+    vr = decord.VideoReader(video_path)
+    fps = vr.get_avg_fps()
+    total_frames = len(vr)
 
-        fps          = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
-        if skip_frames > 0:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, skip_frames)
-
-        shots      = []
-        shot_start = skip_frames
-        prev_hist  = None
-        frame_idx  = skip_frames
-
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            hsv  = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            hist = cv2.calcHist([hsv], [0, 1], None, [50, 60], [0, 180, 0, 256])
-            cv2.normalize(hist, hist)
-            if prev_hist is not None:
-                dist = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
-                if dist > threshold:
-                    shots.append((shot_start, frame_idx - 1))
-                    shot_start = frame_idx
-            prev_hist  = hist
-            frame_idx += 1
-        cap.release()
+    shots = []
+    shot_start = skip_frames
+    prev_hist = None
+    
+    end_frame = total_frames
+    if skip_frames >= end_frame:
+        return shots, fps
+        
+    frames_rgb = vr.get_batch(range(skip_frames, end_frame)).asnumpy()
+    
+    for i, frame in enumerate(frames_rgb):
+        frame_idx = skip_frames + i
+        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [50, 60], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
+        if prev_hist is not None:
+            dist = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
+            if dist > threshold:
+                shots.append((shot_start, frame_idx - 1))
+                shot_start = frame_idx
+        prev_hist = hist
 
     if shot_start < total_frames - 1:
         shots.append((shot_start, total_frames - 1))
@@ -440,12 +429,12 @@ def extract_keyframes_from_video(
         thumb = best_pil.copy()
         thumb.thumbnail((960, 540), Image.LANCZOS)
 
-        shot_id   = f"{name_no_ext}_shot_{shot_idx:04d}"
-        save_path = os.path.join(video_out_dir, f"{shot_id}.jpg")
+        frame_id  = f"{name_no_ext}_frame_{best_idx:06d}"
+        save_path = os.path.join(video_out_dir, f"{frame_id}.jpg")
         thumb.save(save_path, "JPEG", quality=60, optimize=True)
 
         metadata.append({
-            "shot_id":       shot_id,
+            "shot_id":       frame_id,
             "video_source":  video_name,
             "start_frame":   int(start_frame),
             "end_frame":     int(end_frame),

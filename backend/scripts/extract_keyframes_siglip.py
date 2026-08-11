@@ -1,22 +1,22 @@
 """
 extract_keyframes_siglip.py
 
-Two-phase keyframe extraction pipeline:
+Two-phase dynamic keyframe extraction pipeline:
 
   Phase 1 — Shot Detection (fast, lightweight):
       Use PySceneDetect (HSV ContentDetector) to split the video into shots.
       Falls back to a built-in Color-Histogram (Bhattacharyya) detector if
       PySceneDetect is not installed.
 
-  Phase 2 — Best-Frame Selection (quality, semantic):
-      For each shot, sample --n_candidates evenly-spaced candidate frames.
-      Score each candidate by:
-          score = sharpness_weight  * sharpness_norm      (Laplacian variance)
-                + represent_weight  * representativeness  (mean cosine-sim to peers)
-      Save the highest-scoring frame as the shot's keyframe.
+  Phase 2 — Dynamic Intra-Shot Extraction (quality, semantic):
+      For each shot, sample frames at a fixed rate (e.g., 1 or 2 FPS).
+      Extract SigLIP embeddings for all sampled frames.
+      Always save the first frame of the shot.
+      Iterate through the rest: if a frame's similarity to the last saved keyframe
+      drops below `diversity_threshold`, save it as a new keyframe.
 
-      → Only ONE SigLIP2 batch-call per shot (n_candidates frames at once),
-        reducing SigLIP2 calls by ~10–50× compared to per-frame approaches.
+      → Captures pans, zooms, and dynamic scenes by extracting multiple keyframes
+        from a single long shot if the visual content changes significantly.
 
 Usage:
     # Single video
@@ -28,8 +28,8 @@ Usage:
     python scripts/extract_keyframes_siglip.py \\
         --video_path /path/to/video.mp4 \\
         --scene_threshold 27.0 \\
-        --n_candidates 5 \\
-        --sharpness_weight 0.3 \\
+        --sample_rate 1.0 \\
+        --diversity_threshold 0.85 \\
         --output_dir ../data_aic/keyframes_siglip
 
     # Folder / dir / all
@@ -38,12 +38,9 @@ Usage:
     python scripts/extract_keyframes_siglip.py --all
 
 Arg guide:
-  --scene_threshold   27.0   Higher → fewer shots detected (coarser cuts only)
-                             Lower  → more shots detected (catches subtle cuts)
-  --n_candidates      5      Frames sampled per shot for scoring (3–7 is typical)
-  --sharpness_weight  0.3    Weight for sharpness vs representativeness score
-                             0.0 = pure representativeness, 1.0 = pure sharpness
-  --min_shot_frames   15     Shots shorter than this are merged into one frame
+  --scene_threshold      27.0   Higher → fewer Phase 1 shots (coarser cuts only)
+  --sample_rate          1.0    Frames sampled per second within each shot (e.g., 1.0 or 2.0)
+  --diversity_threshold  0.85   SigLIP similarity threshold. Lower = fewer intra-shot keyframes
 """
 
 import os
@@ -110,14 +107,9 @@ def get_skip_duration(video_name: str) -> float:
 
 def get_video_info(video_path: str):
     """Return (total_frames: int, fps: float)."""
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video: {video_path}")
-        fps          = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        cap.release()
-    return total_frames, fps
+    import decord
+    vr = decord.VideoReader(video_path)
+    return len(vr), vr.get_avg_fps()
 
 
 def read_frame_at(video_path: str, frame_idx: int):
@@ -125,15 +117,13 @@ def read_frame_at(video_path: str, frame_idx: int):
     Read a single frame by index. Returns (bgr_frame, rgb_pil_image) or (None, None).
     BGR kept separately so we can compute Laplacian sharpness without re-converting.
     """
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ret, bgr = cap.read()
-        cap.release()
-    if not ret or bgr is None:
-        return None, None
-    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    return bgr, Image.fromarray(rgb)
+    import decord
+    vr = decord.VideoReader(video_path)
+    if frame_idx < len(vr):
+        rgb = vr[frame_idx].asnumpy()
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return bgr, Image.fromarray(rgb)
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -176,41 +166,35 @@ def detect_shots_histogram(video_path: str, threshold: float = 0.35, skip_frames
 
     Returns list of (start_frame, end_frame) tuples and fps.
     """
-    with _suppress_cv2_stderr():
-        cap = cv2.VideoCapture(video_path)
-        if not cap.isOpened():
-            raise RuntimeError(f"Cannot open video: {video_path}")
+    import decord
+    vr = decord.VideoReader(video_path)
+    fps = vr.get_avg_fps()
+    total_frames = len(vr)
 
-        fps          = cap.get(cv2.CAP_PROP_FPS) or 25.0
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    shots = []
+    shot_start = skip_frames
+    prev_hist = None
+    
+    end_frame = total_frames
+    if skip_frames >= end_frame:
+        return shots, fps
+        
+    frames_rgb = vr.get_batch(range(skip_frames, end_frame)).asnumpy()
+    
+    for i, frame in enumerate(frames_rgb):
+        frame_idx = skip_frames + i
+        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [50, 60], [0, 180, 0, 256])
+        cv2.normalize(hist, hist)
 
-        if skip_frames > 0:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, skip_frames)
+        if prev_hist is not None:
+            dist = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
+            if dist > threshold:
+                shots.append((shot_start, frame_idx - 1))
+                shot_start = frame_idx
 
-        shots      = []
-        shot_start = skip_frames
-        prev_hist  = None
-        frame_idx  = skip_frames
-
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-
-            hsv  = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            hist = cv2.calcHist([hsv], [0, 1], None, [50, 60], [0, 180, 0, 256])
-            cv2.normalize(hist, hist)
-
-            if prev_hist is not None:
-                dist = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
-                if dist > threshold:
-                    shots.append((shot_start, frame_idx - 1))
-                    shot_start = frame_idx
-
-            prev_hist  = hist
-            frame_idx += 1
-
-        cap.release()
+        prev_hist = hist
 
     # Append last shot
     if shot_start < total_frames - 1:
@@ -242,56 +226,40 @@ def detect_shots(video_path: str, scene_threshold: float, skip_frames: int = 0):
 # Phase 2 — Best-Frame Selection
 # ---------------------------------------------------------------------------
 
-def compute_sharpness(bgr_frame: np.ndarray) -> float:
+def sample_candidate_indices_dynamic(start: int, end: int, fps: float, sample_rate: float = 1.0) -> list:
     """
-    Laplacian variance — higher = sharper frame.
-    Computed on the luminance channel of a small 256×144 thumbnail for speed.
+    Sample frames within a shot at a fixed sample_rate (frames per second).
+    Example: sample_rate=1.0 means 1 frame per second.
+    Always includes the start and end frame if the shot is long enough.
     """
-    small = cv2.resize(bgr_frame, (256, 144), interpolation=cv2.INTER_AREA)
-    gray  = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
-
-
-def sample_candidate_indices(start: int, end: int, n: int) -> list:
-    """
-    Return up to *n* evenly-spaced frame indices within [start, end].
-    Always includes a frame near the middle; adds more around it as n grows.
-    """
-    if n <= 0:
-        return []
-    length = end - start + 1
-    if length <= 1 or n == 1:
-        # Single frame: pick the middle of the shot
-        return [start + (length - 1) // 2]
-    if length <= n:
-        return list(range(start, end + 1))
-    # Evenly space n points across [start, end] — n>=2 guaranteed here
-    indices = [int(start + i * (length - 1) / (n - 1)) for i in range(n)]
+    step = max(1, int(fps / sample_rate))
+    indices = list(range(start, end + 1, step))
+    if not indices or indices[-1] != end:
+        indices.append(end)
     return sorted(set(indices))
 
 
-def score_and_pick_best(
+def extract_dynamic_keyframes_for_shot(
     video_path: str,
     start: int,
     end: int,
-    n_candidates: int,
-    sharpness_weight: float,
-) -> tuple:
+    fps: float,
+    sample_rate: float,
+    diversity_threshold: float,
+) -> list:
     """
     Phase 2 for a single shot [start, end].
 
     Steps:
-      1. Sample n_candidates candidate frame indices.
-      2. Read + compute Laplacian sharpness for each.
-      3. Encode all candidates with SigLIP in ONE batch call.
-      4. Compute representativeness = mean cosine-sim to all other candidates.
-      5. Combine: score = sharpness_weight * sharp_norm + represent_weight * represent_norm
-      6. Return (best_frame_idx, best_pil_image, best_timestamp).
+      1. Sample candidate frames at `sample_rate` frames per second.
+      2. Encode all candidates with SigLIP in ONE batch call.
+      3. Always save the first candidate frame.
+      4. Iterate through candidates: if similarity to the last saved frame drops below
+         `diversity_threshold`, save the candidate as a new keyframe.
 
-    Returns None tuple on complete read failure.
+    Returns a list of (frame_idx, pil_image) for the shot.
     """
-    represent_weight = 1.0 - sharpness_weight
-    indices  = sample_candidate_indices(start, end, n_candidates)
+    indices = sample_candidate_indices_dynamic(start, end, fps, sample_rate)
 
     bgr_frames  = []
     pil_images  = []
@@ -306,35 +274,30 @@ def score_and_pick_best(
         valid_idxs.append(idx)
 
     if not valid_idxs:
-        return None, None, None
+        return []
 
-    # ---- Sharpness ----
-    sharpness_vals = np.array([compute_sharpness(b) for b in bgr_frames], dtype=np.float32)
-    sharp_max = sharpness_vals.max()
-    sharp_norm = (sharpness_vals / sharp_max) if sharp_max > 0 else np.zeros_like(sharpness_vals)
-
-    # ---- SigLIP2 representativeness ----
+    # ---- SigLIP2 Embeddings ----
     if len(pil_images) == 1:
-        represent_norm = np.array([1.0], dtype=np.float32)
-    else:
-        embeddings = siglip_service.get_image_embeddings_batch(pil_images)  # (N, dim) — SigLIP2
-        # sim_matrix[i,j] = cosine_similarity(emb_i, emb_j) — all normalized so dot product works
-        sim_matrix = embeddings @ embeddings.T  # (N, N)
-        np.fill_diagonal(sim_matrix, 0.0)
-        represent_raw  = sim_matrix.sum(axis=1) / max(1, len(pil_images) - 1)
-        r_min, r_max   = represent_raw.min(), represent_raw.max()
-        represent_norm = (
-            (represent_raw - r_min) / (r_max - r_min)
-            if r_max > r_min else np.ones_like(represent_raw)
-        )
+        return [(valid_idxs[0], pil_images[0])]
 
-    # ---- Combined score ----
-    scores   = sharpness_weight * sharp_norm + represent_weight * represent_norm
-    best_i   = int(scores.argmax())
-    best_idx = valid_idxs[best_i]
-    best_pil = pil_images[best_i]
+    embeddings = siglip_service.get_image_embeddings_batch(pil_images)  # (N, dim)
 
-    return best_idx, best_pil, None   # timestamp computed by caller
+    selected_keyframes = []
+    
+    # Always pick the first valid frame of the shot
+    selected_keyframes.append((valid_idxs[0], pil_images[0]))
+    last_saved_emb = embeddings[0]
+
+    # Check remaining frames for diversity
+    for i in range(1, len(valid_idxs)):
+        # embeddings are L2 normalized, so dot product == cosine similarity
+        sim = float(np.dot(embeddings[i], last_saved_emb))
+        
+        if sim < diversity_threshold:
+            selected_keyframes.append((valid_idxs[i], pil_images[i]))
+            last_saved_emb = embeddings[i]
+
+    return selected_keyframes
 
 
 # ---------------------------------------------------------------------------
@@ -345,23 +308,22 @@ def extract_keyframes_from_video(
     video_path: str,
     output_dir: str,
     scene_threshold: float = 27.0,
-    n_candidates: int      = 5,
-    sharpness_weight: float = 0.3,
-    min_shot_frames: int   = 15,
+    sample_rate: float     = 1.0,
+    diversity_threshold: float = 0.85,
     save_json: bool        = True,
 ):
     """
-    Full two-phase keyframe extraction for a single video.
+    Full two-phase dynamic keyframe extraction for a single video.
 
     Args:
-        video_path:        Path to the input video.
-        output_dir:        Root directory for saved images and JSON.
-        scene_threshold:   Phase 1 sensitivity (PySceneDetect: 27.0 default).
-                           Higher → fewer shots, lower → more shots.
-        n_candidates:      Number of candidate frames sampled per shot (default 5).
-        sharpness_weight:  Weight for sharpness in combined score (0–1, default 0.3).
-        min_shot_frames:   Shots shorter than this use only 1 candidate frame.
-        save_json:         Write per-video JSON metadata when True.
+        video_path:          Path to the input video.
+        output_dir:          Root directory for saved images and JSON.
+        scene_threshold:     Phase 1 sensitivity (PySceneDetect: 27.0 default).
+                             Higher → fewer shots, lower → more shots.
+        sample_rate:         Frames sampled per second within each shot (default 1.0).
+        diversity_threshold: SigLIP similarity threshold. If a candidate drops below
+                             this similarity to the last saved frame, it's saved.
+        save_json:           Write per-video JSON metadata when True.
     """
     video_name    = os.path.basename(video_path)
     name_no_ext   = os.path.splitext(video_name)[0]
@@ -370,7 +332,7 @@ def extract_keyframes_from_video(
     logger.info(
         f"Processing: {video_name}  "
         f"(intro skip: {skip_duration}s | threshold: {scene_threshold} | "
-        f"n_candidates: {n_candidates} | sharpness_weight: {sharpness_weight})"
+        f"sample_rate: {sample_rate} FPS | diversity_threshold: {diversity_threshold})"
     )
 
     total_frames, fps = get_video_info(video_path)
@@ -392,7 +354,7 @@ def extract_keyframes_from_video(
         return
 
     # ------------------------------------------------------------------
-    # Phase 2 — Best-frame selection per shot
+    # Phase 2 — Dynamic Intra-Shot Extraction
     # ------------------------------------------------------------------
     video_out_dir = os.path.join(output_dir, name_no_ext)
     os.makedirs(video_out_dir, exist_ok=True)
@@ -402,40 +364,36 @@ def extract_keyframes_from_video(
     for shot_idx, (start_frame, end_frame) in enumerate(
         tqdm(shots, desc=f"  {name_no_ext} Phase2", leave=False)
     ):
-        shot_length = end_frame - start_frame + 1
-
-        # Use fewer candidates for very short shots
-        n_cands = 1 if shot_length < min_shot_frames else min(n_candidates, shot_length)
-
-        best_idx, best_pil, _ = score_and_pick_best(
-            video_path, start_frame, end_frame, n_cands, sharpness_weight
+        keyframes = extract_dynamic_keyframes_for_shot(
+            video_path, start_frame, end_frame, fps, sample_rate, diversity_threshold
         )
 
-        if best_idx is None or best_pil is None:
+        if not keyframes:
             logger.warning(f"  Shot {shot_idx}: could not read any candidate frame — skipped.")
             continue
 
-        best_time = best_idx / fps
+        for (best_idx, best_pil) in keyframes:
+            best_time = best_idx / fps
 
-        # Save as JPEG (max 960×540, quality 60)
-        thumb = best_pil.copy()
-        thumb.thumbnail((960, 540), Image.LANCZOS)
+            # Save as JPEG (max 960×540, quality 60)
+            thumb = best_pil.copy()
+            thumb.thumbnail((960, 540), Image.LANCZOS)
 
-        shot_id   = f"{name_no_ext}_shot_{shot_idx:04d}"
-        save_path = os.path.join(video_out_dir, f"{shot_id}.jpg")
-        thumb.save(save_path, "JPEG", quality=60, optimize=True)
+            frame_id  = f"{name_no_ext}_frame_{best_idx:06d}"
+            save_path = os.path.join(video_out_dir, f"{frame_id}.jpg")
+            thumb.save(save_path, "JPEG", quality=60, optimize=True)
 
-        metadata.append({
-            "shot_id":       shot_id,
-            "video_source":  video_name,
-            "start_frame":   int(start_frame),
-            "end_frame":     int(end_frame),
-            "start_time":    round(start_frame / fps, 4),
-            "end_time":      round(end_frame   / fps, 4),
-            "best_frame":    int(best_idx),
-            "best_time":     round(best_time, 4),
-            "keyframe_path": save_path,
-        })
+            metadata.append({
+                "shot_id":       frame_id,
+                "video_source":  video_name,
+                "start_frame":   int(start_frame),
+                "end_frame":     int(end_frame),
+                "start_time":    round(start_frame / fps, 4),
+                "end_time":      round(end_frame   / fps, 4),
+                "best_frame":    int(best_idx),
+                "best_time":     round(best_time, 4),
+                "keyframe_path": save_path,
+            })
 
     logger.info(f"  Phase 2: Saved {len(metadata)} keyframes → {video_out_dir}")
 
@@ -452,11 +410,10 @@ def extract_keyframes_from_video(
 
 def _common_kwargs(args):
     return dict(
-        scene_threshold  = args.scene_threshold,
-        n_candidates     = args.n_candidates,
-        sharpness_weight = args.sharpness_weight,
-        min_shot_frames  = args.min_shot_frames,
-        save_json        = not args.no_json,
+        scene_threshold     = args.scene_threshold,
+        sample_rate         = args.sample_rate,
+        diversity_threshold = args.diversity_threshold,
+        save_json           = not args.no_json,
     )
 
 
@@ -489,7 +446,7 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Two-phase keyframe extraction: PySceneDetect + SigLIP2 scoring.",
+        description="Two-phase dynamic keyframe extraction: PySceneDetect + SigLIP2 diversity sampling.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Phase 1 — scene_threshold guide:
@@ -497,11 +454,10 @@ Phase 1 — scene_threshold guide:
   27  → balanced default
   40  → coarse (only hard cuts)             → fewer shots
 
-Phase 2 — sharpness_weight guide:
-  0.0 → pure SigLIP2 representativeness (most semantically central frame)
-  0.3 → default (light sharpness preference, mostly semantic)
-  0.7 → heavily prefer sharp frames (may sacrifice semantic centrality)
-  1.0 → pure sharpness (fastest, ignores SigLIP2 entirely)
+Phase 2 — diversity_threshold guide:
+  0.90 → very sensitive, will save many frames per shot (slight movements detected)
+  0.85 → balanced default
+  0.70 → coarse, will only save new frames on major visual changes within a shot
         """,
     )
 
@@ -524,23 +480,17 @@ Phase 2 — sharpness_weight guide:
                              "Higher = fewer shots, lower = more shots.")
 
     # Phase 2
-    parser.add_argument("--n_candidates", type=int, default=5,
-                        help="Candidate frames sampled per shot (default: 5).")
-    parser.add_argument("--sharpness_weight", type=float, default=0.3,
-                        help="Sharpness weight in combined score 0–1 (default: 0.3). "
-                             "0 = pure SigLIP2 representativeness, 1 = pure sharpness.")
-    parser.add_argument("--min_shot_frames", type=int, default=15,
-                        help="Shots shorter than this use only 1 candidate (default: 15).")
+    parser.add_argument("--sample_rate", type=float, default=1.0,
+                        help="Frames to sample per second within each shot (default: 1.0 FPS).")
+    parser.add_argument("--diversity_threshold", type=float, default=0.85,
+                        help="SigLIP similarity threshold to trigger a new keyframe (default: 0.85).")
     parser.add_argument("--no_json", action="store_true",
                         help="Disable per-video JSON metadata files.")
 
     args = parser.parse_args()
 
-    # Load SigLIP2 once (skip if pure-sharpness mode)
-    if args.sharpness_weight < 1.0:
-        siglip_service.load_model()
-    else:
-        logger.info("sharpness_weight=1.0 → SigLIP2 disabled, using sharpness only.")
+    # Load SigLIP2 once
+    siglip_service.load_model()
 
     kw = _common_kwargs(args)
 
