@@ -425,13 +425,11 @@ def extract_keyframes_from_video(
 
         best_time = best_idx / fps
 
-        # Save as JPEG (max 960×540, quality 60)
-        thumb = best_pil.copy()
-        thumb.thumbnail((960, 540), Image.LANCZOS)
-
         frame_id  = f"{name_no_ext}_frame_{best_idx:06d}"
         save_path = os.path.join(video_out_dir, f"{frame_id}.jpg")
-        thumb.save(save_path, "JPEG", quality=60, optimize=True)
+        # Preserve the decoded frame dimensions. Embedding preprocessing is
+        # separate and must not change the canonical keyframe image.
+        best_pil.save(save_path, "JPEG", quality=95, optimize=True)
 
         metadata.append({
             "shot_id":       frame_id,

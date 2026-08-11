@@ -1,3 +1,4 @@
+import gc
 import logging
 # Suppress Hugging Face configuration warnings about token IDs (e.g. bos_token_id/eos_token_id out of vocabulary)
 logging.getLogger("transformers.configuration_utils").setLevel(logging.ERROR)
@@ -11,36 +12,85 @@ from loguru import logger
 
 
 class SigLIPService(BaseAIModel):
-    def __init__(self, model_name: str = "google/siglip2-so400m-patch14-384"):
+    def __init__(
+        self,
+        model_name: str = "google/siglip2-so400m-patch14-384",
+        device: str | None = None,
+        batch_size: int = 16,
+    ):
         super().__init__()
         self.model_name = model_name
+        if device is not None:
+            self.device = device
         self.processor = None
-        self.batch_size = 32  # Chunk size to prevent OOM
+        self.batch_size = batch_size
+
+    def _model_dtype(self):
+        if not self.device.startswith("cuda"):
+            return torch.float32
+        device_index = torch.device(self.device).index or 0
+        major, _ = torch.cuda.get_device_capability(device_index)
+        return torch.bfloat16 if major >= 8 else torch.float16
 
     def load_model(self):
         """Load SigLIP2 model and processor once."""
         if not self.is_loaded:
-            logger.info(f"Loading SigLIP2 model: {self.model_name} (device_map=auto)")
-            self.processor = AutoProcessor.from_pretrained(self.model_name, backend="torchvision")
+            dtype = self._model_dtype()
+            logger.info(
+                f"Loading SigLIP2 model: {self.model_name} "
+                f"on {self.device} ({dtype})"
+            )
+            self.processor = AutoProcessor.from_pretrained(
+                self.model_name,
+                use_fast=False,
+            )
             self._model = AutoModel.from_pretrained(
-                self.model_name, 
-                device_map="auto",
-                torch_dtype=torch.float16
-            ).eval()
+                self.model_name,
+                dtype=dtype,
+            ).eval().to(self.device)
             logger.info("SigLIP2 model loaded successfully.")
+
+    def unload_model(self):
+        """Release model memory so another large model can use the GPU."""
+        self._model = None
+        self.processor = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    @staticmethod
+    def _extract_pooled_features(output, source: str) -> torch.Tensor:
+        """Handle Tensor outputs from Transformers v4 and pooled outputs from v5."""
+        features = output if torch.is_tensor(output) else getattr(
+            output,
+            "pooler_output",
+            None,
+        )
+        if not torch.is_tensor(features):
+            raise TypeError(
+                f"{source} did not return pooled Tensor features; "
+                f"got {type(output).__name__}"
+            )
+        if features.ndim != 2:
+            raise ValueError(
+                f"{source} returned shape {tuple(features.shape)}; "
+                "expected [batch, dim]"
+            )
+        return features
 
     def get_image_embedding(self, image: Image.Image):
         """Generate normalized embedding for a single PIL image."""
         self.check_loaded()
-        inputs = self.processor(images=image, return_tensors="pt").to(self._model.device)
+        inputs = self.processor(images=image, return_tensors="pt").to(self.device)
         if "pixel_values" in inputs:
             inputs["pixel_values"] = inputs["pixel_values"].to(self._model.dtype)
             
         with torch.inference_mode():
             image_features = self._model.get_image_features(**inputs)
-            
-        if not isinstance(image_features, torch.Tensor):
-            image_features = getattr(image_features, "image_embeds", getattr(image_features, "pooler_output", image_features[0]))
+        image_features = self._extract_pooled_features(
+            image_features,
+            "SigLIP2 image encoder",
+        )
             
         image_features = image_features / image_features.norm(p=2, dim=-1, keepdim=True)
         return image_features.float().cpu().numpy().flatten()
@@ -61,16 +111,17 @@ class SigLIPService(BaseAIModel):
         
         for start in range(0, len(images), self.batch_size):
             batch_images = images[start:start + self.batch_size]
-            inputs = self.processor(images=batch_images, return_tensors="pt").to(self._model.device)
+            inputs = self.processor(images=batch_images, return_tensors="pt").to(self.device)
             
             if "pixel_values" in inputs:
                 inputs["pixel_values"] = inputs["pixel_values"].to(self._model.dtype)
                 
             with torch.inference_mode():
                 features = self._model.get_image_features(**inputs)
-                
-            if not isinstance(features, torch.Tensor):
-                features = getattr(features, "image_embeds", getattr(features, "pooler_output", features[0]))
+            features = self._extract_pooled_features(
+                features,
+                "SigLIP2 image encoder",
+            )
                 
             all_features.append(features.float().cpu().numpy())
             
@@ -82,13 +133,18 @@ class SigLIPService(BaseAIModel):
     def get_text_embedding(self, text: str):
         """Generate normalized embedding for a search query text."""
         self.check_loaded()
-        inputs = self.processor(text=[text], padding=True, return_tensors="pt").to(self._model.device)
+        inputs = self.processor(
+            text=[text],
+            padding=True,
+            return_tensors="pt",
+        ).to(self.device)
         
         with torch.inference_mode():
             text_features = self._model.get_text_features(**inputs)
-            
-        if not isinstance(text_features, torch.Tensor):
-            text_features = getattr(text_features, "text_embeds", getattr(text_features, "pooler_output", text_features[0]))
+        text_features = self._extract_pooled_features(
+            text_features,
+            "SigLIP2 text encoder",
+        )
             
         text_features = text_features / text_features.norm(p=2, dim=-1, keepdim=True)
         return text_features.float().cpu().numpy().flatten()
@@ -108,13 +164,18 @@ class SigLIPService(BaseAIModel):
         
         for start in range(0, len(texts), self.batch_size):
             batch_texts = texts[start:start + self.batch_size]
-            inputs = self.processor(text=batch_texts, padding=True, return_tensors="pt").to(self._model.device)
+            inputs = self.processor(
+                text=batch_texts,
+                padding=True,
+                return_tensors="pt",
+            ).to(self.device)
             
             with torch.inference_mode():
                 features = self._model.get_text_features(**inputs)
-                
-            if not isinstance(features, torch.Tensor):
-                features = getattr(features, "text_embeds", getattr(features, "pooler_output", features[0]))
+            features = self._extract_pooled_features(
+                features,
+                "SigLIP2 text encoder",
+            )
                 
             all_features.append(features.float().cpu().numpy())
             
