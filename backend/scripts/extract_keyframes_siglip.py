@@ -246,6 +246,7 @@ def extract_dynamic_keyframes_for_shot(
     fps: float,
     sample_rate: float,
     diversity_threshold: float,
+    embedding_service=None,
 ) -> list:
     """
     Phase 2 for a single shot [start, end].
@@ -280,7 +281,8 @@ def extract_dynamic_keyframes_for_shot(
     if len(pil_images) == 1:
         return [(valid_idxs[0], pil_images[0])]
 
-    embeddings = siglip_service.get_image_embeddings_batch(pil_images)  # (N, dim)
+    service = embedding_service or siglip_service
+    embeddings = service.get_image_embeddings_batch(pil_images)  # (N, dim)
 
     selected_keyframes = []
     
@@ -311,6 +313,7 @@ def extract_keyframes_from_video(
     sample_rate: float     = 1.0,
     diversity_threshold: float = 0.85,
     save_json: bool        = True,
+    embedding_service=None,
 ):
     """
     Full two-phase dynamic keyframe extraction for a single video.
@@ -365,7 +368,13 @@ def extract_keyframes_from_video(
         tqdm(shots, desc=f"  {name_no_ext} Phase2", leave=False)
     ):
         keyframes = extract_dynamic_keyframes_for_shot(
-            video_path, start_frame, end_frame, fps, sample_rate, diversity_threshold
+            video_path,
+            start_frame,
+            end_frame,
+            fps,
+            sample_rate,
+            diversity_threshold,
+            embedding_service=embedding_service,
         )
 
         if not keyframes:
@@ -375,13 +384,11 @@ def extract_keyframes_from_video(
         for (best_idx, best_pil) in keyframes:
             best_time = best_idx / fps
 
-            # Save as JPEG (max 960×540, quality 60)
-            thumb = best_pil.copy()
-            thumb.thumbnail((960, 540), Image.LANCZOS)
-
             frame_id  = f"{name_no_ext}_frame_{best_idx:06d}"
             save_path = os.path.join(video_out_dir, f"{frame_id}.jpg")
-            thumb.save(save_path, "JPEG", quality=60, optimize=True)
+            # Preserve the decoded frame dimensions. Models resize their own
+            # inputs, but the canonical keyframe remains at source resolution.
+            best_pil.save(save_path, "JPEG", quality=95, optimize=True)
 
             metadata.append({
                 "shot_id":       frame_id,

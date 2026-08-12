@@ -26,9 +26,8 @@ Singleton instance:  qwen_embedding_service
 
 from __future__ import annotations
 
+import gc
 import logging
-import os
-import tempfile
 from typing import Union
 
 import numpy as np
@@ -56,21 +55,30 @@ class QwenEmbeddingService(BaseAIModel):
 
     DEFAULT_MODEL = "Qwen/Qwen3-VL-Embedding-2B"
 
-    def __init__(self, model_name: str = DEFAULT_MODEL):
+    DOC_INSTRUCTION = "Represent the user's input."
+    QRY_INSTRUCTION = (
+        "Given a natural-language description of a moment in a "
+        "Vietnamese TV video, retrieve the matching video frame."
+    )
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_MODEL,
+        device: str | None = None,
+        image_max_side: int | None = 768,
+        batch_size: int = 2,
+    ):
         super().__init__()
         self.model_name = model_name
+        if device is not None:
+            self.device = device
+        self.image_max_side = image_max_side
+        self.batch_size = batch_size
         self._st_model = None   # sentence_transformers.SentenceTransformer
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-
-    def _pil_to_tmp_path(self, pil_img: Image.Image) -> str:
-        """Save a PIL Image to a temp JPEG and return the file path."""
-        tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
-        pil_img.save(tmp.name, "JPEG", quality=90)
-        tmp.close()
-        return tmp.name
 
     def _normalise(self, arr: np.ndarray) -> np.ndarray:
         """L2-normalise rows of a 2-D array (or a 1-D vector)."""
@@ -80,22 +88,31 @@ class QwenEmbeddingService(BaseAIModel):
         norms = np.linalg.norm(arr, axis=-1, keepdims=True)
         return arr / np.where(norms > 0, norms, 1.0)
 
-    def _prepare_docs(
-        self, documents: list[Document]
-    ) -> tuple[list, list[str]]:
-        """
-        Convert PIL.Image inputs to temp file paths so SentenceTransformer
-        can handle them.  Returns (prepared_docs, tmp_paths_to_clean).
-        """
-        prepared, tmp_paths = [], []
+    def _prepare_docs(self, documents: list[Document]) -> list[Document]:
+        """Resize PIL inputs like the validated embedding notebook."""
+        prepared = []
         for doc in documents:
             if isinstance(doc, Image.Image):
-                path = self._pil_to_tmp_path(doc)
-                prepared.append(path)
-                tmp_paths.append(path)
+                image = doc.convert("RGB")
+                if self.image_max_side and max(image.size) > self.image_max_side:
+                    image = image.copy()
+                    image.thumbnail(
+                        (self.image_max_side, self.image_max_side),
+                        Image.Resampling.LANCZOS,
+                    )
+                prepared.append(image)
             else:
                 prepared.append(doc)
-        return prepared, tmp_paths
+        return prepared
+
+    def _model_dtype(self):
+        import torch
+
+        if not self.device.startswith("cuda"):
+            return torch.float32
+        device_index = torch.device(self.device).index or 0
+        major, _ = torch.cuda.get_device_capability(device_index)
+        return torch.bfloat16 if major >= 8 else torch.float16
 
     # ------------------------------------------------------------------
     # BaseAIModel interface
@@ -113,12 +130,28 @@ class QwenEmbeddingService(BaseAIModel):
                     "Install with:  pip install sentence-transformers"
                 ) from exc
 
+            dtype = self._model_dtype()
             self._st_model = SentenceTransformer(
                 self.model_name,
                 device=self.device,
+                trust_remote_code=True,
+                model_kwargs={"torch_dtype": dtype},
             )
             self._model = self._st_model   # triggers BaseAIModel.is_loaded
             logger.info("Qwen embedding model loaded successfully.")
+
+    def unload_model(self):
+        """Release model memory before loading the OCR model."""
+        self._st_model = None
+        self._model = None
+        gc.collect()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
 
     def predict(self, input_data: Document) -> np.ndarray:
         """
@@ -132,7 +165,11 @@ class QwenEmbeddingService(BaseAIModel):
     # Generic encode (all document types)
     # ------------------------------------------------------------------
 
-    def encode(self, documents: list[Document]) -> np.ndarray:
+    def encode(
+        self,
+        documents: list[Document],
+        instruction: str | None = None,
+    ) -> np.ndarray:
         """
         Encode a list of documents (text / image path / dict / PIL Image)
         into L2-normalised embeddings.
@@ -144,19 +181,23 @@ class QwenEmbeddingService(BaseAIModel):
             np.ndarray of float32 shape (N, 2048), L2-normalized.
         """
         self.check_loaded()
-        prepared, tmp_paths = self._prepare_docs(documents)
-        try:
+        prepared = self._prepare_docs(documents)
+        chunks = []
+        prompt = instruction or self.DOC_INSTRUCTION
+        for start in range(0, len(prepared), self.batch_size):
+            batch = prepared[start:start + self.batch_size]
             embeddings = self._st_model.encode(
-                prepared,
+                batch,
+                prompt=prompt,
+                batch_size=len(batch),
                 normalize_embeddings=True,
                 convert_to_numpy=True,
+                show_progress_bar=False,
             )
-        finally:
-            for p in tmp_paths:
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+            chunks.append(np.asarray(embeddings, dtype=np.float32))
+        if not chunks:
+            return np.empty((0, 2048), dtype=np.float32)
+        embeddings = np.concatenate(chunks, axis=0)
         return np.array(embeddings, dtype=np.float32)
 
     # ------------------------------------------------------------------
@@ -170,7 +211,7 @@ class QwenEmbeddingService(BaseAIModel):
         Returns:
             np.ndarray of float32 shape (2048,), L2-normalized.
         """
-        return self.encode([image])[0]
+        return self.encode([image], instruction=self.DOC_INSTRUCTION)[0]
 
     def get_image_embeddings_batch(
         self, images: list[Union[str, Image.Image]]
@@ -184,7 +225,7 @@ class QwenEmbeddingService(BaseAIModel):
         Returns:
             np.ndarray of float32 shape (N, 2048), L2-normalized.
         """
-        return self.encode(images)
+        return self.encode(images, instruction=self.DOC_INSTRUCTION)
 
     # ------------------------------------------------------------------
     # Text-specific API (mirrors siglip.py)
@@ -197,7 +238,7 @@ class QwenEmbeddingService(BaseAIModel):
         Returns:
             np.ndarray of float32 shape (2048,), L2-normalized.
         """
-        return self.encode([text])[0]
+        return self.encode([text], instruction=self.QRY_INSTRUCTION)[0]
 
     def get_text_embeddings_batch(self, texts: list[str]) -> np.ndarray:
         """
@@ -206,7 +247,7 @@ class QwenEmbeddingService(BaseAIModel):
         Returns:
             np.ndarray of float32 shape (N, 2048), L2-normalized.
         """
-        return self.encode(texts)
+        return self.encode(texts, instruction=self.QRY_INSTRUCTION)
 
     # ------------------------------------------------------------------
     # Similarity

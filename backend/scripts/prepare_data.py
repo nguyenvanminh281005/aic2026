@@ -1,401 +1,410 @@
-import os
-import sys
+"""Offline video ingestion with SigLIP keyframes and dual visual embeddings."""
+
+from __future__ import annotations
+
+import argparse
 import glob
 import json
-import cv2
+import os
+import sys
+from pathlib import Path
+
+
+def _bootstrap_environment() -> None:
+    """Apply cache/GPU CLI options before importing Torch/Transformers services."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--hf_cache_dir", default="../data/cache/")
+    parser.add_argument("--cuda_visible_devices", default=None)
+    args, _ = parser.parse_known_args()
+
+    cache_dir = Path(args.hf_cache_dir).expanduser().resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["HF_HOME"] = str(cache_dir)
+    os.environ["TRANSFORMERS_CACHE"] = str(cache_dir)
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+    if args.cuda_visible_devices:
+        os.environ["CUDA_VISIBLE_DEVICES"] = args.cuda_visible_devices
+
+
+_bootstrap_environment()
+
 import numpy as np
 import pandas as pd
-from pathlib import Path
-from tqdm import tqdm
 from loguru import logger
+from PIL import Image
+from tqdm import tqdm
 
-# Add project root to sys.path to import app services
 sys.path.append(str(Path(__file__).parent.parent.parent))
 
-from backend.app.services.ai.ocr import ocr_service
-from backend.app.services.ai.asr import asr_service
-from backend.app.core.path_utils import resolve_video_path
 from backend.app.core.config import settings
-from PIL import Image
 
-# Fix for Pillow 10+ compatibility
-if not hasattr(Image, 'ANTIALIAS'):
-    Image.ANTIALIAS = getattr(Image, 'LANCZOS', getattr(Image, 'Resampling', object()).LANCZOS)
 
-# ---------------------------------------------------------------------------
-# Supported extractors
-# ---------------------------------------------------------------------------
+VIDEO_EXTENSIONS = (".mp4", ".avi")
+PARQUET_COLUMNS = (
+    "video_source",
+    "shot_id",
+    "frame_idx",
+    "start_time",
+    "end_time",
+    "visual_embedding",
+    "qwen_embedding",
+    "ocr_text",
+    "ocr_confidence",
+    "asr_text",
+    "detected_objects",
+    "keyframe_path",
+)
 
-EXTRACTORS = ("siglip2", "qwen")
 
-def _load_extractor(name: str):
-    """
-    Import and return the (embedding_service, extract_keyframes_from_video) pair
-    for the requested extractor.
-    """
-    if name == "siglip2":
-        from backend.app.services.ai.siglip import siglip_service
-        from backend.scripts.extract_keyframes_siglip import (
-            extract_keyframes_from_video,
+def _load_rgb_images(paths: list[Path]) -> list[Image.Image]:
+    images = []
+    for path in paths:
+        with Image.open(path) as image:
+            images.append(image.convert("RGB").copy())
+    return images
+
+
+def _embed_paths(service, paths: list[Path], batch_size: int) -> np.ndarray:
+    chunks = []
+    for start in range(0, len(paths), batch_size):
+        batch_paths = paths[start:start + batch_size]
+        images = _load_rgb_images(batch_paths)
+        chunks.append(service.get_image_embeddings_batch(images))
+    if not chunks:
+        return np.empty((0, 0), dtype=np.float32)
+    return np.concatenate(chunks, axis=0).astype(np.float32, copy=False)
+
+
+def _find_video_files(directory: Path) -> list[Path]:
+    videos = []
+    for extension in VIDEO_EXTENSIONS:
+        videos.extend(
+            Path(path)
+            for path in glob.glob(
+                str(directory / "**" / f"*{extension}"),
+                recursive=True,
+            )
         )
-        return siglip_service, extract_keyframes_from_video
-
-    elif name == "qwen":
-        from backend.app.services.ai.qwen_embedding import qwen_embedding_service
-        from backend.scripts.extract_keyframes_qwen import (
-            extract_keyframes_from_video,
-        )
-        return qwen_embedding_service, extract_keyframes_from_video
-
-    else:
-        raise ValueError(f"Unknown extractor '{name}'. Choose from: {EXTRACTORS}")
+    return sorted(set(videos))
 
 
-# ---------------------------------------------------------------------------
-# Intro-skip table (shared across all extractors)
-# ---------------------------------------------------------------------------
-
-VIDEO_INTRO_SKIP_PATTERNS = {
-    "L21_V": 14.0, "L22_V": 8.0,  "L26_V": 11.0, "L27_V": 20.0,
-    "L28_V": 41.0, "L29_V": 21.0, "L30_V": 11.0,
-    "K01_V": 7.5,  "K02_V": 10.0, "K03_V": 10.0, "K04_V": 7.5,
-    "K05_V": 7.5,  "K06_V": 15.0, "K07_V": 8.0,  "K08_V": 8.0,
-    "K09_V": 8.0,  "K10_V": 8.0,  "K11_V": 8.0,  "K12_V": 8.0,
-    "K13_V": 8.0,  "K14_V": 8.0,  "K15_V": 8.0,  "K16_V": 8.0,
-    "K17_V": 8.0,  "K18_V": 8.0,  "K19_V": 8.0,  "K20_V": 8.0,
-}
-
-
-def get_skip_duration(video_name: str) -> float:
-    """Determine the intro skip duration based on filename patterns."""
-    name_no_ext = os.path.splitext(video_name)[0]
-    if name_no_ext in VIDEO_INTRO_SKIP_PATTERNS:
-        return VIDEO_INTRO_SKIP_PATTERNS[name_no_ext]
-    for pattern in sorted(VIDEO_INTRO_SKIP_PATTERNS, key=len, reverse=True):
-        if name_no_ext.startswith(pattern):
-            return VIDEO_INTRO_SKIP_PATTERNS[pattern]
-    return 0.0
-
-
-# ---------------------------------------------------------------------------
-# Frame extraction helper (used by the old inline pipeline path)
-# ---------------------------------------------------------------------------
-
-def extract_frame(video_path, timestamp_sec):
-    """Extract a frame at a specific timestamp."""
-    cap = cv2.VideoCapture(video_path)
-    if cap.isOpened():
-        cap.set(cv2.CAP_PROP_POS_MSEC, timestamp_sec * 1000)
-        ret, frame = cap.read()
-        cap.release()
-        if ret:
-            return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-    # Fallback to PyAV (e.g., for AV1 videos which OpenCV fails to decode)
-    try:
-        import av
-        container = av.open(video_path)
-        stream = container.streams.video[0]
-        pts = int(timestamp_sec / stream.time_base)
-        container.seek(pts, stream=stream)
-        for frame in container.decode(video=0):
-            return frame.to_ndarray(format='rgb24')
-    except Exception as e:
-        logger.error(f"PyAV frame extraction fallback failed for {video_path}: {e}")
-
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Service loading
-# ---------------------------------------------------------------------------
-
-def load_services(embedding_service):
-    """Initialize AI models."""
-    logger.info("Loading AI Models...")
-    embedding_service.load_model()
-    ocr_service.load_model()
-    asr_service.load_model()
-
-
-# ---------------------------------------------------------------------------
-# Per-video pipeline  (uses pre-extracted keyframes from the extractor)
-# ---------------------------------------------------------------------------
-
-def process_single_video(
-    video_path: str,
-    output_dir: str,
-    embedding_service,
-    extract_fn,
-    extractor_kwargs: dict,
-    parquet_dir: str | None = None,
-):
-    """
-    Full pipeline for one video:
-      1. Run the chosen keyframe extractor  → saves JPEGs + JSON metadata
-      2. For each keyframe: ASR mapping, OCR, visual embedding
-      3. Save all frame metadata (including embeddings) to a Parquet file
-
-    The Parquet file is written to *parquet_dir* (defaults to *output_dir*)
-    with the name ``<video_name_no_ext>.parquet``.
-    """
-    try:
-        video_name  = os.path.basename(video_path)
-        name_no_ext = os.path.splitext(video_name)[0]
-        logger.info(f"Processing: {video_name}")
-
-        # ------------------------------------------------------------------
-        # Step 1 — Keyframe extraction (delegates to siglip2 or qwen script)
-        # ------------------------------------------------------------------
-        extract_fn(video_path, output_dir, **extractor_kwargs)
-
-        # Load the JSON metadata written by the extractor
-        json_path = os.path.join(output_dir, name_no_ext, f"{name_no_ext}_shots.json")
-        if not os.path.exists(json_path):
-            logger.warning(f"  No metadata JSON found at {json_path} — skipping Parquet write.")
-            return
-
-        with open(json_path, encoding="utf-8") as f:
-            keyframes = json.load(f)
-
-        if not keyframes:
-            logger.warning(f"  Empty keyframe list for {video_name} — skipping.")
-            return
-
-        # ------------------------------------------------------------------
-        # Step 2 — ASR over whole video
-        # ------------------------------------------------------------------
-        asr_segments = asr_service.transcribe_audio(video_path)
-
-        # ------------------------------------------------------------------
-        # Step 3 — Per-keyframe: OCR + embedding + ASR mapping
-        # ------------------------------------------------------------------
-        batch_data = []
-
-        for kf in tqdm(keyframes, desc=f"  Embedding {name_no_ext}", leave=False):
-            keyframe_path = kf["keyframe_path"]
-            if not os.path.exists(keyframe_path):
-                logger.warning(f"  Keyframe image not found: {keyframe_path} — skipped.")
-                continue
-
-            pil_image = Image.open(keyframe_path).convert("RGB")
-
-            start_time = float(kf["start_time"])
-            end_time   = float(kf["end_time"])
-            best_frame = int(kf["best_frame"])
-
-            # Visual embedding
-            visual_emb = embedding_service.get_image_embedding(pil_image)
-
-            # OCR
-            ocr_results   = ocr_service.extract_text(pil_image)
-            ocr_text      = " ".join([res[0] for res in ocr_results])
-            ocr_confidence = [float(res[1]) for res in ocr_results]
-
-            # ASR — map segments whose midpoint falls in this shot
-            shot_asr = [
-                text for seg_start, seg_end, text in asr_segments
-                if start_time <= (seg_start + seg_end) / 2 < end_time
-            ]
-            asr_text = " ".join(shot_asr)
-
-            record = {
-                "video_source":      video_name,
-                "shot_id":           kf["shot_id"],
-                "frame_idx":         best_frame,
-                "start_time":        start_time,
-                "end_time":          end_time,
-                # Store embedding as a JSON string so Parquet stays schema-simple;
-                # load with json.loads() or pd.read_parquet() + apply(json.loads).
-                "visual_embedding":  json.dumps(visual_emb.tolist()),
-                "ocr_text":          ocr_text,
-                "ocr_confidence":    json.dumps(ocr_confidence),
-                "asr_text":          asr_text,
-                "detected_objects":  "[]",
-                "keyframe_path":     keyframe_path,
-            }
-            batch_data.append(record)
-
-        # ------------------------------------------------------------------
-        # Step 4 — Persist to Parquet
-        # ------------------------------------------------------------------
-        if batch_data:
-            save_dir = parquet_dir if parquet_dir else output_dir
-            os.makedirs(save_dir, exist_ok=True)
-            parquet_path = os.path.join(save_dir, f"{name_no_ext}.parquet")
-            df = pd.DataFrame(batch_data)
-            df.to_parquet(parquet_path, index=False, engine="pyarrow")
-            logger.info(f"  Saved {len(batch_data)} records → {parquet_path}")
-
-    except Exception as e:
-        logger.exception(f"Error processing {video_path}: {e}")
-
-
-# ---------------------------------------------------------------------------
-# Directory-level helpers
-# ---------------------------------------------------------------------------
-
-def process_directory(
-    directory_path: str,
-    output_dir: str,
-    embedding_service,
-    extract_fn,
-    extractor_kwargs: dict,
-    parquet_dir: str | None = None,
-):
-    if not os.path.exists(directory_path):
-        logger.error(f"Directory not found: {directory_path}")
-        return
-    video_files = (
-        glob.glob(os.path.join(directory_path, "**", "*.mp4"), recursive=True)
-        + glob.glob(os.path.join(directory_path, "**", "*.avi"), recursive=True)
-    )
-    logger.info(f"Found {len(video_files)} video(s) in: {directory_path}")
-    for vp in tqdm(video_files, desc="Videos"):
-        process_single_video(vp, output_dir, embedding_service, extract_fn, extractor_kwargs, parquet_dir=parquet_dir)
-
-
-def process_specific_folder(
-    folder_name: str,
-    output_dir: str,
-    embedding_service,
-    extract_fn,
-    extractor_kwargs: dict,
-    root_dir: str = settings.VIDEO_DIR,
-    parquet_dir: str | None = None,
-):
-    process_directory(
-        os.path.join(root_dir, folder_name),
-        output_dir, embedding_service, extract_fn, extractor_kwargs,
-        parquet_dir=parquet_dir,
-    )
-
-
-def process_root(
-    output_dir: str,
-    embedding_service,
-    extract_fn,
-    extractor_kwargs: dict,
-    root_dir: str = settings.VIDEO_DIR,
-    parquet_dir: str | None = None,
-):
-    process_directory(
-        root_dir, output_dir, embedding_service, extract_fn, extractor_kwargs,
-        parquet_dir=parquet_dir,
-    )
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="Offline Video Processing Pipeline",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Extractor choices:
-  siglip2  Use SigLIP2 (google/siglip2-so400m-patch14-384) for frame scoring
-  qwen     Use Qwen3-VL-Embedding-2B for frame scoring
-        """,
-    )
-
-    # Input source (mutually exclusive)
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--video_path", type=str,
-                       help="Path to a single video file.")
-    group.add_argument("--folder",     type=str,
-                       help="Subfolder name inside VIDEO_DIR (e.g. Videos_K01).")
-    group.add_argument("--dir",        type=str,
-                       help="Custom directory to process recursively.")
-    group.add_argument("--all",        action="store_true",
-                       help="Process the entire configured VIDEO_DIR.")
-
-    # Output
-    parser.add_argument("--output_dir", type=str, default=settings.FRAME_DIR,
-                        help=f"Root output directory for keyframes (default: {settings.FRAME_DIR}).")
-    parser.add_argument("--parquet_dir", type=str, default=None,
-                        help="Directory where per-video .parquet files are saved "
-                             "(default: same as --output_dir).")
-
-    # Extractor selection
-    parser.add_argument(
-        "--extractor", type=str, default="siglip2", choices=EXTRACTORS,
-        help="Keyframe scoring backend: 'siglip2' (default) or 'qwen'.",
-    )
-
-    # Extractor tuning (passed through to the chosen extract_keyframes_* function)
-    parser.add_argument("--scene_threshold",  type=float, default=27.0,
-                        help="Shot-detection sensitivity (default: 27.0). Higher = fewer shots.")
-    
-    # Qwen-specific args
-    parser.add_argument("--n_candidates",     type=int,   default=5,
-                        help="[Qwen] Candidate frames sampled per shot (default: 5).")
-    parser.add_argument("--sharpness_weight", type=float, default=0.3,
-                        help="[Qwen] Sharpness weight 0–1 (default: 0.3).")
-    parser.add_argument("--min_shot_frames",  type=int,   default=15,
-                        help="[Qwen] Shots shorter than this use 1 candidate only (default: 15).")
-                        
-    # SigLIP-specific args
-    parser.add_argument("--sample_rate",      type=float, default=1.0,
-                        help="[SigLIP2] Frames sampled per second within each shot (default: 1.0 FPS).")
-    parser.add_argument("--diversity_threshold", type=float, default=0.85,
-                        help="[SigLIP2] Similarity threshold to trigger a new keyframe (default: 0.85).")
-
-    parser.add_argument("--no_json",          action="store_true",
-                        help="Disable per-video JSON metadata files written by the extractor.")
-
-    args = parser.parse_args()
-
-    # ------------------------------------------------------------------
-    # Bootstrap
-    # ------------------------------------------------------------------
-    embedding_service, extract_fn = _load_extractor(args.extractor)
-    logger.info(f"Using extractor: {args.extractor}")
-
-    load_services(embedding_service)
-
-    if args.extractor == "siglip2":
-        extractor_kwargs = dict(
-            scene_threshold     = args.scene_threshold,
-            sample_rate         = args.sample_rate,
-            diversity_threshold = args.diversity_threshold,
-            save_json           = not args.no_json,
-        )
-    elif args.extractor == "qwen":
-        extractor_kwargs = dict(
-            scene_threshold  = args.scene_threshold,
-            n_candidates     = args.n_candidates,
-            sharpness_weight = args.sharpness_weight,
-            min_shot_frames  = args.min_shot_frames,
-            save_json        = not args.no_json,
-        )
-    else:
-        extractor_kwargs = {}
-
-    os.makedirs(args.output_dir, exist_ok=True)
-    if args.parquet_dir:
-        os.makedirs(args.parquet_dir, exist_ok=True)
-
+def resolve_video_files(args) -> list[Path]:
     if args.video_path:
-        process_single_video(
-            args.video_path, args.output_dir, embedding_service, extract_fn,
-            extractor_kwargs, parquet_dir=args.parquet_dir,
-        )
+        paths = [Path(args.video_path).expanduser().resolve()]
     elif args.folder:
-        process_specific_folder(
-            args.folder, args.output_dir, embedding_service, extract_fn,
-            extractor_kwargs, parquet_dir=args.parquet_dir,
+        paths = _find_video_files(
+            (Path(settings.VIDEO_DIR) / args.folder).expanduser().resolve()
         )
     elif args.dir:
-        process_directory(
-            args.dir, args.output_dir, embedding_service, extract_fn,
-            extractor_kwargs, parquet_dir=args.parquet_dir,
+        paths = _find_video_files(Path(args.dir).expanduser().resolve())
+    else:
+        paths = _find_video_files(Path(settings.VIDEO_DIR).expanduser().resolve())
+
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Video not found: {missing[0]}")
+    logger.info(f"Found {len(paths)} video(s)")
+    return paths
+
+
+def _load_keyframe_metadata(video_path: Path, output_dir: Path) -> list[dict]:
+    video_name = video_path.stem
+    json_path = output_dir / video_name / f"{video_name}_shots.json"
+    if not json_path.is_file():
+        logger.warning(f"No keyframe metadata found: {json_path}")
+        return []
+    metadata = json.loads(json_path.read_text(encoding="utf-8"))
+    return metadata if isinstance(metadata, list) else []
+
+
+def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
+    """Extract original-size keyframes and produce SigLIP embeddings."""
+    from backend.app.services.ai.siglip import SigLIPService
+    from backend.scripts.extract_keyframes_siglip import (
+        extract_keyframes_from_video,
+    )
+
+    service = SigLIPService(
+        model_name=args.siglip_model,
+        device=args.embedding_device,
+        batch_size=args.siglip_batch_size,
+    )
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    records_by_video: dict[Path, list[dict]] = {}
+
+    service.load_model()
+    try:
+        for video_path in tqdm(video_paths, desc="SigLIP keyframes"):
+            extract_keyframes_from_video(
+                str(video_path),
+                str(output_dir),
+                scene_threshold=args.scene_threshold,
+                sample_rate=args.sample_rate,
+                diversity_threshold=args.diversity_threshold,
+                save_json=True,
+                embedding_service=service,
+            )
+            metadata = _load_keyframe_metadata(video_path, output_dir)
+            valid_metadata = []
+            keyframe_paths = []
+            for keyframe in metadata:
+                path = Path(keyframe["keyframe_path"]).expanduser().resolve()
+                if not path.is_file():
+                    logger.warning(f"Missing keyframe, skipped: {path}")
+                    continue
+                valid_metadata.append(keyframe)
+                keyframe_paths.append(path)
+
+            vectors = _embed_paths(
+                service,
+                keyframe_paths,
+                args.siglip_batch_size,
+            )
+            if len(vectors) != len(valid_metadata):
+                raise RuntimeError(
+                    f"SigLIP returned {len(vectors)} vectors for "
+                    f"{len(valid_metadata)} keyframes in {video_path.name}"
+                )
+
+            records = []
+            for keyframe, keyframe_path, vector in zip(
+                valid_metadata,
+                keyframe_paths,
+                vectors,
+            ):
+                records.append(
+                    {
+                        "video_source": video_path.name,
+                        "shot_id": keyframe["shot_id"],
+                        "frame_idx": int(keyframe["best_frame"]),
+                        "start_time": float(keyframe["start_time"]),
+                        "end_time": float(keyframe["end_time"]),
+                        "visual_embedding": json.dumps(vector.tolist()),
+                        "qwen_embedding": "[]",
+                        "ocr_text": "",
+                        "ocr_confidence": "[]",
+                        "asr_text": "",
+                        "detected_objects": "[]",
+                        "keyframe_path": str(keyframe_path),
+                    }
+                )
+            records_by_video[video_path] = records
+            logger.info(
+                f"Prepared {len(records)} SigLIP records for {video_path.name}"
+            )
+    finally:
+        service.unload_model()
+
+    return records_by_video
+
+
+def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> None:
+    """Add Qwen3-VL image embeddings using the validated notebook loader."""
+    from backend.app.services.ai.qwen_embedding import QwenEmbeddingService
+
+    service = QwenEmbeddingService(
+        model_name=args.qwen_embedding_model,
+        device=args.embedding_device,
+        image_max_side=args.qwen_image_max_side,
+        batch_size=args.qwen_batch_size,
+    )
+    service.load_model()
+    try:
+        for video_path, records in tqdm(
+            records_by_video.items(),
+            desc="Qwen embeddings",
+        ):
+            paths = [Path(record["keyframe_path"]) for record in records]
+            vectors = _embed_paths(service, paths, args.qwen_batch_size)
+            if len(vectors) != len(records):
+                raise RuntimeError(
+                    f"Qwen returned {len(vectors)} vectors for {len(records)} "
+                    f"keyframes in {video_path.name}"
+                )
+            for record, vector in zip(records, vectors):
+                record["qwen_embedding"] = json.dumps(vector.tolist())
+    finally:
+        service.unload_model()
+
+
+def run_ocr_stage(records_by_video: dict[Path, list[dict]], args) -> None:
+    """Run PP-OCRv6 detection and fine-tuned Qwen recognition per keyframe."""
+    from backend.app.services.ai.paddle_qwen_ocr import PaddleQwenOCRService
+
+    service = PaddleQwenOCRService(
+        model_dir=args.ocr_model_dir,
+        detector_model=args.ocr_detector_model,
+        detector_device="cpu",
+        detector_limit_side_len=args.ocr_detector_limit_side_len,
+        detector_pixel_threshold=args.ocr_detector_pixel_threshold,
+        detector_box_threshold=args.ocr_detector_box_threshold,
+        detector_unclip_ratio=args.ocr_detector_unclip_ratio,
+        crop_padding_ratio=args.ocr_crop_padding_ratio,
+        min_crop_height=args.ocr_min_crop_height,
+        image_max_side=args.ocr_image_max_side,
+        max_new_tokens=args.ocr_max_new_tokens,
+        prompt_mode=args.ocr_prompt_mode,
+        prompt_override=args.ocr_prompt_override,
+        cpu_max_memory_gib=args.ocr_cpu_max_memory_gib,
+    )
+    service.load_model()
+    try:
+        for video_path, records in tqdm(records_by_video.items(), desc="Qwen OCR"):
+            for record in tqdm(
+                records,
+                desc=video_path.name,
+                leave=False,
+            ):
+                with Image.open(record["keyframe_path"]) as image:
+                    regions = service.extract_regions(image.convert("RGB"))
+                record["ocr_text"] = "\n".join(
+                    region["text"] for region in regions
+                )
+                # Qwen is generative and has no calibrated recognition score.
+                # Keep Paddle detection confidence for each recognized region.
+                record["ocr_confidence"] = json.dumps(
+                    [region["detection_score"] for region in regions]
+                )
+    finally:
+        service.unload_model()
+
+
+def write_parquet_files(records_by_video: dict[Path, list[dict]], args) -> None:
+    parquet_dir = Path(
+        args.parquet_dir if args.parquet_dir else args.output_dir
+    ).expanduser().resolve()
+    parquet_dir.mkdir(parents=True, exist_ok=True)
+
+    for video_path, records in records_by_video.items():
+        if not records:
+            logger.warning(f"No records to write for {video_path.name}")
+            continue
+        frame = pd.DataFrame(records, columns=PARQUET_COLUMNS)
+        parquet_path = parquet_dir / f"{video_path.stem}.parquet"
+        frame.to_parquet(parquet_path, index=False, engine="pyarrow")
+        logger.info(f"Saved {len(frame)} records -> {parquet_path}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "SigLIP keyframe extraction, SigLIP + Qwen embeddings, and "
+            "PP-OCRv6 + fine-tuned Qwen OCR"
         )
-    elif args.all:
-        process_root(
-            args.output_dir, embedding_service, extract_fn,
-            extractor_kwargs, parquet_dir=args.parquet_dir,
-        )
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--video_path", help="Path to one video")
+    source.add_argument(
+        "--folder",
+        help="Subfolder inside configured VIDEO_DIR, for example Videos_L21_a",
+    )
+    source.add_argument("--dir", help="Custom video directory, searched recursively")
+    source.add_argument("--all", action="store_true", help="Process all VIDEO_DIR")
+
+    parser.add_argument("--output_dir", default=settings.FRAME_DIR)
+    parser.add_argument("--parquet_dir", default=None)
+    parser.add_argument(
+        "--extractor",
+        default="siglip2",
+        choices=("siglip2",),
+        help="Keyframe extractor (currently fixed to SigLIP2)",
+    )
+
+    parser.add_argument("--hf_cache_dir", default="../data/cache/")
+    parser.add_argument(
+        "--cuda_visible_devices",
+        default=None,
+        help="Physical GPU IDs, e.g. 4 or 4,5. Applied before importing Torch.",
+    )
+    parser.add_argument(
+        "--embedding_device",
+        default="cuda:0",
+        help="Logical device for SigLIP and Qwen embedding stages",
+    )
+
+    parser.add_argument(
+        "--siglip_model",
+        default="google/siglip2-so400m-patch14-384",
+    )
+    parser.add_argument("--siglip_batch_size", type=int, default=16)
+    parser.add_argument("--scene_threshold", type=float, default=27.0)
+    parser.add_argument("--sample_rate", type=float, default=1.0)
+    parser.add_argument("--diversity_threshold", type=float, default=0.85)
+
+    parser.add_argument(
+        "--qwen_embedding_model",
+        default="Qwen/Qwen3-VL-Embedding-2B",
+    )
+    parser.add_argument("--qwen_image_max_side", type=int, default=768)
+    parser.add_argument("--qwen_batch_size", type=int, default=2)
+
+    parser.add_argument(
+        "--ocr_model_dir",
+        required=True,
+        help=(
+            "Exact LoRA adapter directory or a trained-model parent containing "
+            "lora_adapter/adapter_config.json"
+        ),
+    )
+    parser.add_argument(
+        "--ocr_detector_model",
+        default="PP-OCRv6_medium_det",
+    )
+    parser.add_argument("--ocr_detector_limit_side_len", type=int, default=1920)
+    parser.add_argument("--ocr_detector_pixel_threshold", type=float, default=0.25)
+    parser.add_argument("--ocr_detector_box_threshold", type=float, default=0.45)
+    parser.add_argument("--ocr_detector_unclip_ratio", type=float, default=1.7)
+    parser.add_argument("--ocr_crop_padding_ratio", type=float, default=0.10)
+    parser.add_argument("--ocr_min_crop_height", type=int, default=48)
+    parser.add_argument("--ocr_image_max_side", type=int, default=1280)
+    parser.add_argument("--ocr_max_new_tokens", type=int, default=128)
+    parser.add_argument(
+        "--ocr_prompt_mode",
+        choices=("handwriting", "markdown"),
+        default="handwriting",
+    )
+    parser.add_argument("--ocr_prompt_override", default=None)
+    parser.add_argument("--ocr_cpu_max_memory_gib", type=int, default=24)
+    return parser
+
+
+def validate_args(args) -> None:
+    if args.siglip_batch_size < 1 or args.qwen_batch_size < 1:
+        raise ValueError("Embedding batch sizes must be positive")
+    if args.sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    if not 0 <= args.diversity_threshold <= 1:
+        raise ValueError("diversity_threshold must be in [0, 1]")
+    if not 0 <= args.ocr_detector_box_threshold <= 1:
+        raise ValueError("ocr_detector_box_threshold must be in [0, 1]")
+    if not Path(args.ocr_model_dir).expanduser().exists():
+        raise FileNotFoundError(f"OCR model directory not found: {args.ocr_model_dir}")
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    validate_args(args)
+    logger.info(f"HF_HOME={os.environ['HF_HOME']}")
+    logger.info(
+        f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '<unchanged>')}"
+    )
+
+    video_paths = resolve_video_files(args)
+    if not video_paths:
+        logger.warning("No .mp4 or .avi videos found")
+        return
+
+    records_by_video = run_siglip_stage(video_paths, args)
+    if not any(records_by_video.values()):
+        logger.warning("No keyframes were extracted; stopping")
+        return
+
+    run_qwen_embedding_stage(records_by_video, args)
+    run_ocr_stage(records_by_video, args)
+    write_parquet_files(records_by_video, args)
+
+
+if __name__ == "__main__":
+    main()
