@@ -105,25 +105,41 @@ def get_skip_duration(video_name: str) -> float:
     return 0.0
 
 
-def get_video_info(video_path: str):
-    """Return (total_frames: int, fps: float)."""
+def open_video_reader(video_path: str):
     import decord
-    vr = decord.VideoReader(video_path)
-    return len(vr), vr.get_avg_fps()
+    return decord.VideoReader(video_path)
 
 
-def read_frame_at(video_path: str, frame_idx: int):
-    """
-    Read a single frame by index. Returns (bgr_frame, rgb_pil_image) or (None, None).
-    BGR kept separately so we can compute Laplacian sharpness without re-converting.
-    """
-    import decord
-    vr = decord.VideoReader(video_path)
-    if frame_idx < len(vr):
-        rgb = vr[frame_idx].asnumpy()
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        return bgr, Image.fromarray(rgb)
-    return None, None
+def get_video_info(video_reader):
+    """Return (total_frames: int, fps: float) from an open reader."""
+    return len(video_reader), float(video_reader.get_avg_fps())
+
+
+def read_frames_batch(video_reader, frame_indices: list[int]):
+    """Decode candidate frames with one VideoReader batch request."""
+    valid_indices = sorted(
+        set(index for index in frame_indices if 0 <= index < len(video_reader))
+    )
+    if not valid_indices:
+        return [], []
+
+    try:
+        frames_rgb = video_reader.get_batch(valid_indices).asnumpy()
+        return valid_indices, [Image.fromarray(frame) for frame in frames_rgb]
+    except Exception as exc:
+        logger.warning(
+            f"Batch frame decode failed ({exc!r}); retrying frames individually"
+        )
+
+    decoded_indices = []
+    images = []
+    for frame_index in valid_indices:
+        try:
+            images.append(Image.fromarray(video_reader[frame_index].asnumpy()))
+            decoded_indices.append(frame_index)
+        except Exception as exc:
+            logger.warning(f"Could not decode frame {frame_index}: {exc}")
+    return decoded_indices, images
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +256,7 @@ def sample_candidate_indices_dynamic(start: int, end: int, fps: float, sample_ra
 
 
 def extract_dynamic_keyframes_for_shot(
-    video_path: str,
+    video_reader,
     start: int,
     end: int,
     fps: float,
@@ -262,17 +278,7 @@ def extract_dynamic_keyframes_for_shot(
     """
     indices = sample_candidate_indices_dynamic(start, end, fps, sample_rate)
 
-    bgr_frames  = []
-    pil_images  = []
-    valid_idxs  = []
-
-    for idx in indices:
-        bgr, pil = read_frame_at(video_path, idx)
-        if bgr is None:
-            continue
-        bgr_frames.append(bgr)
-        pil_images.append(pil)
-        valid_idxs.append(idx)
+    valid_idxs, pil_images = read_frames_batch(video_reader, indices)
 
     if not valid_idxs:
         return []
@@ -338,7 +344,8 @@ def extract_keyframes_from_video(
         f"sample_rate: {sample_rate} FPS | diversity_threshold: {diversity_threshold})"
     )
 
-    total_frames, fps = get_video_info(video_path)
+    video_reader = open_video_reader(video_path)
+    total_frames, fps = get_video_info(video_reader)
     skip_frames = int(skip_duration * fps)
 
     # ------------------------------------------------------------------
@@ -368,7 +375,7 @@ def extract_keyframes_from_video(
         tqdm(shots, desc=f"  {name_no_ext} Phase2", leave=False)
     ):
         keyframes = extract_dynamic_keyframes_for_shot(
-            video_path,
+            video_reader,
             start_frame,
             end_frame,
             fps,

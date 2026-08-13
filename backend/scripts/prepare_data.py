@@ -20,7 +20,10 @@ def _bootstrap_environment() -> None:
     cache_dir = Path(args.hf_cache_dir).expanduser().resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
     os.environ["HF_HOME"] = str(cache_dir)
+    os.environ["HF_HUB_CACHE"] = str(cache_dir)
     os.environ["TRANSFORMERS_CACHE"] = str(cache_dir)
+    os.environ["SENTENCE_TRANSFORMERS_HOME"] = str(cache_dir)
+    os.environ.setdefault("PADDLE_PDX_CACHE_HOME", str(cache_dir / "paddlex"))
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
     if args.cuda_visible_devices:
@@ -55,6 +58,52 @@ PARQUET_COLUMNS = (
     "detected_objects",
     "keyframe_path",
 )
+
+def _records_frame(records: list[dict]) -> pd.DataFrame:
+    return pd.DataFrame(records, columns=PARQUET_COLUMNS)
+
+
+def _atomic_write_parquet(records: list[dict], destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(
+        f".{destination.name}.{os.getpid()}.tmp"
+    )
+    try:
+        _records_frame(records).to_parquet(
+            temporary,
+            index=False,
+            engine="pyarrow",
+        )
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _parquet_dir(args) -> Path:
+    return Path(
+        args.parquet_dir if args.parquet_dir else args.output_dir
+    ).expanduser().resolve()
+
+
+def parquet_path_for_video(video_path: Path, args) -> Path:
+    return _parquet_dir(args) / f"{video_path.stem}.parquet"
+
+
+def has_completed_parquet(video_path: Path, args) -> bool:
+    """Treat only a readable Parquet with the current schema as completed."""
+    parquet_path = parquet_path_for_video(video_path, args)
+    if not parquet_path.is_file() or parquet_path.stat().st_size == 0:
+        return False
+
+    try:
+        import pyarrow.parquet as parquet
+
+        columns = set(parquet.read_schema(parquet_path).names)
+    except Exception as exc:
+        logger.warning(f"Invalid Parquet, will reprocess {video_path.name}: {exc}")
+        return False
+
+    return set(PARQUET_COLUMNS).issubset(columns)
 
 
 def _load_rgb_images(paths: list[Path]) -> list[Image.Image]:
@@ -118,8 +167,35 @@ def _load_keyframe_metadata(video_path: Path, output_dir: Path) -> list[dict]:
     return metadata if isinstance(metadata, list) else []
 
 
+def _reusable_keyframe_metadata(
+    video_path: Path,
+    output_dir: Path,
+) -> list[dict]:
+    """Return existing metadata only when every referenced keyframe is present."""
+    try:
+        metadata = _load_keyframe_metadata(video_path, output_dir)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        logger.warning(f"Invalid keyframe metadata for {video_path.name}: {exc}")
+        return []
+
+    if not metadata:
+        return []
+    for keyframe in metadata:
+        try:
+            keyframe_path = Path(keyframe["keyframe_path"]).expanduser().resolve()
+        except (KeyError, TypeError):
+            return []
+        if not keyframe_path.is_file():
+            logger.warning(f"Missing existing keyframe: {keyframe_path}")
+            return []
+    return metadata
+
+
 def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
     """Extract original-size keyframes and produce SigLIP embeddings."""
+    if not video_paths:
+        return {}
+
     from backend.app.services.ai.siglip import SigLIPService
     from backend.scripts.extract_keyframes_siglip import (
         extract_keyframes_from_video,
@@ -137,16 +213,27 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
     service.load_model()
     try:
         for video_path in tqdm(video_paths, desc="SigLIP keyframes"):
-            extract_keyframes_from_video(
-                str(video_path),
-                str(output_dir),
-                scene_threshold=args.scene_threshold,
-                sample_rate=args.sample_rate,
-                diversity_threshold=args.diversity_threshold,
-                save_json=True,
-                embedding_service=service,
+            metadata = (
+                []
+                if args.overwrite
+                else _reusable_keyframe_metadata(video_path, output_dir)
             )
-            metadata = _load_keyframe_metadata(video_path, output_dir)
+            if metadata:
+                logger.info(
+                    f"Reusing {len(metadata)} existing keyframes for "
+                    f"{video_path.name}"
+                )
+            else:
+                extract_keyframes_from_video(
+                    str(video_path),
+                    str(output_dir),
+                    scene_threshold=args.scene_threshold,
+                    sample_rate=args.sample_rate,
+                    diversity_threshold=args.diversity_threshold,
+                    save_json=True,
+                    embedding_service=service,
+                )
+                metadata = _load_keyframe_metadata(video_path, output_dir)
             valid_metadata = []
             keyframe_paths = []
             for keyframe in metadata:
@@ -202,6 +289,9 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
 
 def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> None:
     """Add Qwen3-VL image embeddings using the validated notebook loader."""
+    if not records_by_video:
+        return
+
     from backend.app.services.ai.qwen_embedding import QwenEmbeddingService
 
     service = QwenEmbeddingService(
@@ -229,14 +319,25 @@ def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> 
         service.unload_model()
 
 
-def run_ocr_stage(records_by_video: dict[Path, list[dict]], args) -> None:
+def run_ocr_stage(
+    records_by_video: dict[Path, list[dict]],
+    args,
+    on_video_done=None,
+) -> None:
     """Run PP-OCRv6 detection and fine-tuned Qwen recognition per keyframe."""
+    if not records_by_video:
+        return
+
     from backend.app.services.ai.paddle_qwen_ocr import PaddleQwenOCRService
 
     service = PaddleQwenOCRService(
         model_dir=args.ocr_model_dir,
         detector_model=args.ocr_detector_model,
-        detector_device="cpu",
+        detector_model_dir=args.ocr_detector_model_dir,
+        detector_device=args.ocr_detector_device,
+        detector_batch_size=args.ocr_detector_batch_size,
+        detector_enable_mkldnn=args.ocr_detector_mkldnn,
+        detector_cpu_threads=args.ocr_detector_cpu_threads,
         detector_limit_side_len=args.ocr_detector_limit_side_len,
         detector_pixel_threshold=args.ocr_detector_pixel_threshold,
         detector_box_threshold=args.ocr_detector_box_threshold,
@@ -245,6 +346,10 @@ def run_ocr_stage(records_by_video: dict[Path, list[dict]], args) -> None:
         min_crop_height=args.ocr_min_crop_height,
         image_max_side=args.ocr_image_max_side,
         max_new_tokens=args.ocr_max_new_tokens,
+        recognition_batch_size=args.ocr_batch_size,
+        overlay_cache_enabled=args.ocr_overlay_cache,
+        overlay_hash_distance=args.ocr_overlay_hash_distance,
+        overlay_min_iou=args.ocr_overlay_min_iou,
         prompt_mode=args.ocr_prompt_mode,
         prompt_override=args.ocr_prompt_override,
         cpu_max_memory_gib=args.ocr_cpu_max_memory_gib,
@@ -252,39 +357,52 @@ def run_ocr_stage(records_by_video: dict[Path, list[dict]], args) -> None:
     service.load_model()
     try:
         for video_path, records in tqdm(records_by_video.items(), desc="Qwen OCR"):
-            for record in tqdm(
-                records,
-                desc=video_path.name,
-                leave=False,
-            ):
-                with Image.open(record["keyframe_path"]) as image:
-                    regions = service.extract_regions(image.convert("RGB"))
-                record["ocr_text"] = "\n".join(
-                    region["text"] for region in regions
-                )
-                # Qwen is generative and has no calibrated recognition score.
-                # Keep Paddle detection confidence for each recognized region.
-                record["ocr_confidence"] = json.dumps(
-                    [region["detection_score"] for region in regions]
-                )
+            service.reset_overlay_cache()
+            with tqdm(total=len(records), desc=video_path.name, leave=False) as progress:
+                for start in range(0, len(records), args.ocr_batch_size):
+                    batch_records = records[start:start + args.ocr_batch_size]
+                    images = _load_rgb_images(
+                        [Path(record["keyframe_path"]) for record in batch_records]
+                    )
+                    regions_batch = service.extract_regions_batch(images)
+                    if len(regions_batch) != len(batch_records):
+                        raise RuntimeError(
+                            f"OCR returned {len(regions_batch)} image results for "
+                            f"a batch of {len(batch_records)}"
+                        )
+                    for record, regions in zip(batch_records, regions_batch):
+                        record["ocr_text"] = "\n".join(
+                            region["text"] for region in regions
+                        )
+                        # Qwen is generative and has no calibrated score.
+                        record["ocr_confidence"] = json.dumps(
+                            [region["detection_score"] for region in regions]
+                        )
+                    progress.update(len(batch_records))
+            cache_stats = service.overlay_cache_stats()
+            logger.info(
+                f"OCR overlay cache for {video_path.name}: "
+                f"{cache_stats['regions']} regions, "
+                f"{cache_stats['hits']} hits, {cache_stats['misses']} Qwen crops, "
+                f"detection={cache_stats['detection_seconds']:.1f}s, "
+                f"recognition={cache_stats['recognition_seconds']:.1f}s"
+            )
+            if on_video_done is not None:
+                on_video_done(video_path, records)
     finally:
         service.unload_model()
 
 
-def write_parquet_files(records_by_video: dict[Path, list[dict]], args) -> None:
-    parquet_dir = Path(
-        args.parquet_dir if args.parquet_dir else args.output_dir
-    ).expanduser().resolve()
-    parquet_dir.mkdir(parents=True, exist_ok=True)
+def write_parquet_file(video_path: Path, records: list[dict], args) -> Path:
+    parquet_path = parquet_path_for_video(video_path, args)
+    _atomic_write_parquet(records, parquet_path)
+    logger.info(f"Saved {len(records)} records -> {parquet_path}")
+    return parquet_path
 
+
+def write_parquet_files(records_by_video: dict[Path, list[dict]], args) -> None:
     for video_path, records in records_by_video.items():
-        if not records:
-            logger.warning(f"No records to write for {video_path.name}")
-            continue
-        frame = pd.DataFrame(records, columns=PARQUET_COLUMNS)
-        parquet_path = parquet_dir / f"{video_path.stem}.parquet"
-        frame.to_parquet(parquet_path, index=False, engine="pyarrow")
-        logger.info(f"Saved {len(frame)} records -> {parquet_path}")
+        write_parquet_file(video_path, records, args)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -305,6 +423,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--output_dir", default=settings.FRAME_DIR)
     parser.add_argument("--parquet_dir", default=None)
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Reprocess videos even when a completed Parquet already exists",
+    )
     parser.add_argument(
         "--extractor",
         default="siglip2",
@@ -352,6 +475,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--ocr_detector_model",
         default="PP-OCRv6_medium_det",
     )
+    parser.add_argument(
+        "--ocr_detector_model_dir",
+        default=None,
+        help="Local Paddle detector directory; avoids runtime model download",
+    )
+    parser.add_argument("--ocr_detector_device", default="cpu")
+    parser.add_argument("--ocr_detector_batch_size", type=int, default=8)
+    parser.add_argument("--ocr_detector_cpu_threads", type=int, default=10)
+    parser.add_argument(
+        "--ocr_detector_mkldnn",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     parser.add_argument("--ocr_detector_limit_side_len", type=int, default=1920)
     parser.add_argument("--ocr_detector_pixel_threshold", type=float, default=0.25)
     parser.add_argument("--ocr_detector_box_threshold", type=float, default=0.45)
@@ -360,6 +496,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ocr_min_crop_height", type=int, default=48)
     parser.add_argument("--ocr_image_max_side", type=int, default=1280)
     parser.add_argument("--ocr_max_new_tokens", type=int, default=128)
+    parser.add_argument(
+        "--ocr_batch_size",
+        type=int,
+        default=1,
+        help="Number of keyframes/text crops batched for Qwen OCR recognition",
+    )
+    parser.add_argument(
+        "--ocr_overlay_cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    parser.add_argument("--ocr_overlay_hash_distance", type=int, default=2)
+    parser.add_argument("--ocr_overlay_min_iou", type=float, default=0.90)
     parser.add_argument(
         "--ocr_prompt_mode",
         choices=("handwriting", "markdown"),
@@ -373,6 +522,16 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_args(args) -> None:
     if args.siglip_batch_size < 1 or args.qwen_batch_size < 1:
         raise ValueError("Embedding batch sizes must be positive")
+    if args.ocr_batch_size < 1:
+        raise ValueError("ocr_batch_size must be positive")
+    if args.ocr_detector_batch_size < 1:
+        raise ValueError("ocr_detector_batch_size must be positive")
+    if args.ocr_detector_cpu_threads < 1:
+        raise ValueError("ocr_detector_cpu_threads must be positive")
+    if args.ocr_overlay_hash_distance < 0:
+        raise ValueError("ocr_overlay_hash_distance must be non-negative")
+    if not 0 <= args.ocr_overlay_min_iou <= 1:
+        raise ValueError("ocr_overlay_min_iou must be in [0, 1]")
     if args.sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
     if not 0 <= args.diversity_threshold <= 1:
@@ -381,6 +540,12 @@ def validate_args(args) -> None:
         raise ValueError("ocr_detector_box_threshold must be in [0, 1]")
     if not Path(args.ocr_model_dir).expanduser().exists():
         raise FileNotFoundError(f"OCR model directory not found: {args.ocr_model_dir}")
+    if args.ocr_detector_model_dir and not Path(
+        args.ocr_detector_model_dir
+    ).expanduser().is_dir():
+        raise FileNotFoundError(
+            f"OCR detector directory not found: {args.ocr_detector_model_dir}"
+        )
 
 
 def main() -> None:
@@ -396,14 +561,43 @@ def main() -> None:
         logger.warning("No .mp4 or .avi videos found")
         return
 
-    records_by_video = run_siglip_stage(video_paths, args)
-    if not any(records_by_video.values()):
-        logger.warning("No keyframes were extracted; stopping")
+    pending_videos = []
+    completed_count = 0
+    for video_path in video_paths:
+        if not args.overwrite and has_completed_parquet(video_path, args):
+            logger.info(f"Skipping completed video: {video_path.name}")
+            completed_count += 1
+        else:
+            pending_videos.append(video_path)
+
+    if not pending_videos:
+        logger.info(f"All {len(video_paths)} videos are already complete")
         return
 
+    records_by_video = run_siglip_stage(pending_videos, args)
+
+    # Empty videos are valid completed jobs and should also be skipped on resume.
+    for video_path in list(records_by_video):
+        if records_by_video[video_path]:
+            continue
+        write_parquet_file(video_path, [], args)
+        completed_count += 1
+        del records_by_video[video_path]
+
     run_qwen_embedding_stage(records_by_video, args)
-    run_ocr_stage(records_by_video, args)
-    write_parquet_files(records_by_video, args)
+
+    def finish_video(video_path: Path, records: list[dict]) -> None:
+        write_parquet_file(video_path, records, args)
+        logger.info(f"Completed {video_path.name}")
+
+    run_ocr_stage(
+        records_by_video,
+        args,
+        on_video_done=finish_video,
+    )
+
+    completed_count += len(records_by_video)
+    logger.info(f"Pipeline complete: {completed_count}/{len(video_paths)} videos")
 
 
 if __name__ == "__main__":
