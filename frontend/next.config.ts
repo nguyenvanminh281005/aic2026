@@ -2,10 +2,6 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
-  // Allow cross-origin dev requests
-  experimental: {
-    allowedDevOrigins: ['aic.nvming.id.vn', 'localhost', '127.0.0.1'],
-  },
   images: {
     remotePatterns: [
       {

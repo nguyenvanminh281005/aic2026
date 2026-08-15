@@ -6,47 +6,25 @@ import FilterPanel from '@/components/search/FilterPanel';
 import ImageUploadArea from '@/components/search/ImageUploadArea';
 import SearchResult from '@/components/search/SearchResult';
 import CenteredSearchBox from '@/components/search/CenteredSearchBox';
-import SearchModeToggle from '@/components/search/SearchModeToggle';
 import Card from '@/components/ui/Card';
 import { FrameResult, Flickr30kImageResult } from '@/types/search';
 import { queryFrames, findSimilarImagesByUrl, findSimilarImagesByUpload } from '@/lib/api';
-import { saveLastSearch, loadLastSearch, saveSearchMode, loadSearchMode, loadLastDataset, saveLastDataset } from '@/lib/searchHistory';
-
-// Configurable debounce delay (in milliseconds) tự động search sau bao nhiêu ms
-const DEBOUNCE_DELAY = 400; // 0.4 seconds
+import { saveLastSearch, loadLastSearch } from '@/lib/searchHistory';
 
 export default function SearchPage() {
   const [query, setQuery] = useState('');
   const [ocr, setOcr] = useState('');
   const [asr, setAsr] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [model, setModel] = useState('siglip');
   const [uploadedImage, setUploadedImage] = useState<File | null>(null);
   
   const [results, setResults] = useState<FrameResult[] | Flickr30kImageResult[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isAutoMode, setIsAutoMode] = useState(() => loadSearchMode()); // Load từ localStorage
-  const [dataset, setDataset] = useState(() => loadLastDataset()); // Load dataset từ localStorage
 
-  // Debounce timer ref
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const isInitialMountRef = useRef(true);
-
-  // Save search mode và dataset khi thay đổi
-  useEffect(() => {
-    saveSearchMode(isAutoMode);
-  }, [isAutoMode]);
-
-  useEffect(() => {
-    saveLastDataset(dataset);
-    // Trigger a search if in auto mode when dataset changes
-    if (isAutoMode && (query.trim() || ocr.trim() || asr.trim() || imageUrl.trim() || uploadedImage)) {
-      performSearch(query, ocr, asr, imageUrl, uploadedImage, dataset);
-    }
-  }, [dataset, isAutoMode]);
-
-  // Load last search on mount and auto search
+  // Load last search on mount
   useEffect(() => {
     const lastSearch = loadLastSearch();
     if (lastSearch) {
@@ -55,58 +33,8 @@ export default function SearchPage() {
       setOcr(lastSearch.ocr || '');
       setAsr(lastSearch.asr || '');
       setImageUrl(lastSearch.imageUrl || '');
-      setDataset(lastSearch.dataset || 'video'); // Load dataset
-
-      // Auto search after loading
-      setTimeout(() => {
-        performSearch(lastSearch.query || '', lastSearch.ocr || '', lastSearch.asr || '', lastSearch.imageUrl || '', null, lastSearch.dataset || 'video');
-      }, 300);
     }
   }, []);
-
-  // Auto-search with debounce when text inputs change
-  useEffect(() => {
-    // Skip on initial mount
-    if (isInitialMountRef.current) {
-      isInitialMountRef.current = false;
-      return;
-    }
-
-    // Only auto-search if auto mode is enabled
-    if (!isAutoMode) {
-      return;
-    }
-
-    // Clear existing timer
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-    }
-
-    // Only trigger auto-search if at least one field has text
-    const hasInput = query.trim() || ocr.trim() || asr.trim() || imageUrl.trim();
-    
-    if (hasInput) {
-      console.log(`⏱️ Debouncing search... (${DEBOUNCE_DELAY}ms)`);
-      
-      // Set new timer
-      debounceTimerRef.current = setTimeout(() => {
-        console.log('🚀 Auto-triggering search...');
-        performSearch(query, ocr, asr, imageUrl, uploadedImage, dataset);
-      }, DEBOUNCE_DELAY);
-    } else {
-      // Clear results if all inputs are empty
-      setResults([]);
-      setHasSearched(false);
-      setError(null);
-    }
-
-    // Cleanup on unmount
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
-    };
-  }, [query, ocr, asr, imageUrl, isAutoMode, uploadedImage, dataset]); // Trigger when any text input changes or mode/dataset changes
 
   const performSearch = async (
     searchQuery: string,
@@ -114,7 +42,7 @@ export default function SearchPage() {
     searchAsr: string,
     searchImageUrl: string,
     searchUploadedImage: File | null,
-    currentDataset: string
+    searchModel: string
   ) => {
     // Validate có ít nhất một input
     if (!searchQuery.trim() && !searchImageUrl.trim() && !searchUploadedImage && !searchOcr.trim() && !searchAsr.trim()) {
@@ -128,7 +56,7 @@ export default function SearchPage() {
       ocr: searchOcr.trim(),
       asr: searchAsr.trim(),
       imageUrl: searchImageUrl.trim(),
-      dataset: currentDataset,
+      dataset: 'video',
     });
 
     console.log('🔍 Starting search with params:', {
@@ -137,7 +65,8 @@ export default function SearchPage() {
       asr: searchAsr.trim(),
       imageUrl: searchImageUrl.trim(),
       uploadedImage: searchUploadedImage?.name,
-      dataset: currentDataset,
+      model: searchModel,
+      dataset: 'video',
     });
 
     setIsLoading(true);
@@ -146,10 +75,9 @@ export default function SearchPage() {
     
     try {
       let apiResults: any[] = [];
-      let resultTypeForDisplay: 'video' | 'frame' | 'flickr30k' = 'frame'; // Default for frame results
 
-      // Determine collection name based on dataset
-      const collectionName = currentDataset === 'flickr30k' ? 'image_retrieval_longclip_flickr30k' : undefined;
+      // Always use video collection
+      const collectionName = undefined;
 
       // Search bằng text query
       if (searchQuery.trim() || searchOcr.trim() || searchAsr.trim()) {
@@ -157,7 +85,11 @@ export default function SearchPage() {
         const response = await queryFrames({
           text: searchQuery.trim(),
           language: 'vi', // Default language, có thể thêm selector
+<<<<<<< Updated upstream
           model: 'qwen', // Default model, có thể thêm selector
+=======
+          model: searchModel, // Default model, có thể thêm selector
+>>>>>>> Stashed changes
           searchMethod: 'similarity', // Default method
           ocrText: searchOcr.trim(),
           asrText: searchAsr.trim(),
@@ -169,36 +101,32 @@ export default function SearchPage() {
         if (response.results) {
           apiResults = [...apiResults, ...response.results];
         } else if (Array.isArray(response)) {
-          // Backend có thể trả về array trực tiếp
           apiResults = [...apiResults, ...response];
         }
-        resultTypeForDisplay = currentDataset === 'flickr30k' ? 'flickr30k' : 'frame';
       }
 
       // Search bằng image URL
       if (searchImageUrl.trim()) {
         console.log('📡 Calling findSimilarImagesByUrl API...');
-        const imageResponse = await findSimilarImagesByUrl(searchImageUrl.trim(), 50, currentDataset);
+        const imageResponse = await findSimilarImagesByUrl(searchImageUrl.trim(), 50, 'video', searchModel);
         console.log('✅ findSimilarImagesByUrl response:', imageResponse);
         if (imageResponse.results) {
           apiResults = [...apiResults, ...imageResponse.results];
         } else if (Array.isArray(imageResponse)) {
           apiResults = [...apiResults, ...imageResponse];
         }
-        resultTypeForDisplay = currentDataset === 'flickr30k' ? 'flickr30k' : 'frame';
       }
 
       // Search bằng uploaded image
       if (searchUploadedImage) {
         console.log('📡 Calling findSimilarImagesByUpload API...');
-        const uploadResponse = await findSimilarImagesByUpload(searchUploadedImage, 100, currentDataset);
+        const uploadResponse = await findSimilarImagesByUpload(searchUploadedImage, 100, 'video', searchModel);
         console.log('✅ findSimilarImagesByUpload response:', uploadResponse);
         if (uploadResponse.results) {
           apiResults = [...apiResults, ...uploadResponse.results];
         } else if (Array.isArray(uploadResponse)) {
           apiResults = [...apiResults, ...uploadResponse];
         }
-        resultTypeForDisplay = currentDataset === 'flickr30k' ? 'flickr30k' : 'frame';
       }
 
       // Backend trả về FrameResult[] hoặc Flickr30kImageResult[], không cần transform
@@ -224,43 +152,6 @@ export default function SearchPage() {
 
   const handleImageSelect = async (file: File) => {
     setUploadedImage(file);
-    
-    // Only auto search if auto mode is enabled
-    if (!isAutoMode) {
-      return;
-    }
-    
-    // Auto search when image is selected
-    console.log('🔍 Auto-searching with uploaded image:', file.name);
-    setIsLoading(true);
-    setHasSearched(true);
-    setError(null);
-    
-    try {
-      console.log('📡 Calling findSimilarImagesByUpload API...');
-      const uploadResponse = await findSimilarImagesByUpload(file, 100, dataset);
-      console.log('✅ findSimilarImagesByUpload response:', uploadResponse);
-      
-      const apiResults = Array.isArray(uploadResponse) 
-        ? uploadResponse 
-        : uploadResponse.results || [];
-      
-      console.log('📊 Total API Results:', apiResults.length);
-      console.log('📊 First 3 results:', apiResults.slice(0, 3));
-      setResults(apiResults);
-    } catch (err: any) {
-      console.error('❌ Image search error:', err);
-      console.error('Error details:', {
-        message: err.message,
-        response: err.response?.data,
-        status: err.response?.status
-      });
-      setError(err.message || 'Có lỗi xảy ra khi tìm kiếm bằng ảnh');
-      setResults([]);
-    } finally {
-      setIsLoading(false);
-      console.log('✅ Image search completed');
-    }
   };
 
   const handleImageClear = () => {
@@ -269,7 +160,7 @@ export default function SearchPage() {
 
   const handleManualSearch = () => {
     console.log('🔍 Manual search triggered');
-    performSearch(query, ocr, asr, imageUrl, uploadedImage, dataset);
+    performSearch(query, ocr, asr, imageUrl, uploadedImage, model);
   };
 
   // Determine if we should show centered layout (no search results yet)
@@ -284,17 +175,15 @@ export default function SearchPage() {
           ocr={ocr}
           asr={asr}
           imageUrl={imageUrl}
-          isAutoMode={isAutoMode}
+          model={model}
           onQueryChange={setQuery}
           onOcrChange={setOcr}
           onAsrChange={setAsr}
           onImageUrlChange={setImageUrl}
-          onAutoModeChange={setIsAutoMode}
+          onModelChange={setModel}
           onImageSelect={handleImageSelect}
           onImageClear={handleImageClear}
           onManualSearch={handleManualSearch}
-          dataset={dataset} // Pass dataset
-          onDatasetChange={setDataset} // Pass dataset setter
         />
       </main>
     );
@@ -309,30 +198,6 @@ export default function SearchPage() {
           <aside className="lg:col-span-1 h-full overflow-y-auto">
             <Card className="p-4 h-full flex flex-col">
               <h2 className="mb-4 text-lg font-bold text-gray-900">Tìm kiếm</h2>
-              
-              {/* Search Mode Toggle */}
-              <div className="mb-4">
-                <SearchModeToggle
-                  isAutoMode={isAutoMode}
-                  onChange={setIsAutoMode}
-                />
-              </div>
-
-              {/* Dataset Selection */}
-              <div className="mb-4">
-                <label htmlFor="dataset-select" className="block mb-2 text-sm font-medium text-gray-700">
-                  Chọn Dataset
-                </label>
-                <select
-                  id="dataset-select"
-                  value={dataset}
-                  onChange={(e) => setDataset(e.target.value)}
-                  className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm text-gray-900 bg-white"
-                >
-                  <option value="video">Video Frames</option>
-                  <option value="flickr30k">Flickr30k Images</option>
-                </select>
-              </div>
               
               <div className="space-y-4 flex-1 overflow-y-auto">
                 {/* Main Search Query */}
@@ -363,20 +228,21 @@ export default function SearchPage() {
                   ocr={ocr}
                   asr={asr}
                   imageUrl={imageUrl}
+                  model={model}
                   onOcrChange={setOcr}
                   onAsrChange={setAsr}
                   onImageUrlChange={setImageUrl}
+                  onModelChange={setModel}
+                  onSubmit={handleManualSearch}
                 />
 
-                {/* Manual Search Button - chỉ hiện khi ở manual mode */}
-                {!isAutoMode && (
-                  <button
-                    onClick={handleManualSearch}
-                    className="w-full mt-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition-colors"
-                  >
-                    Tìm kiếm
-                  </button>
-                )}
+                {/* Search Button */}
+                <button
+                  onClick={handleManualSearch}
+                  className="w-full mt-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition-colors"
+                >
+                  Tìm kiếm
+                </button>
               </div>
             </Card>
           </aside>
@@ -392,8 +258,8 @@ export default function SearchPage() {
               results={results}
               isLoading={isLoading}
               isEmpty={!hasSearched}
-              dataset={dataset}
-              resultType={dataset === 'flickr30k' ? 'flickr30k' : 'frame'} // Dynamically set resultType
+              dataset="video"
+              resultType="frame"
             />
           </section>
         </div>

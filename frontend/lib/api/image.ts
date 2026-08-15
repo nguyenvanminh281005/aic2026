@@ -1,11 +1,12 @@
 import apiClient from './client';
 
-export const fetchSimilarImages = async (imageUrl: string, topK: number = 5, dataset?: string) => {
+export const fetchSimilarImages = async (imageUrl: string, topK: number = 5, dataset?: string, model: string = 'siglip') => {
   try {
     const response = await apiClient.post('/similarity', {
       image_url: imageUrl,
       top_k: topK,
       dataset: dataset,
+      model: model,
     });
     return response.data;
   } catch (error) {
@@ -14,12 +15,13 @@ export const fetchSimilarImages = async (imageUrl: string, topK: number = 5, dat
   }
 };
 
-export const findSimilarImagesByUrl = async (imageUrl: string, topK: number = 5, dataset?: string) => {
+export const findSimilarImagesByUrl = async (imageUrl: string, topK: number = 5, dataset?: string, model: string = 'siglip') => {
   try {
     const response = await apiClient.post('/similarity-url', {
       image_url: imageUrl,
       top_k: topK,
       dataset: dataset,
+      model: model,
     });
     return response.data;
   } catch (error) {
@@ -28,7 +30,7 @@ export const findSimilarImagesByUrl = async (imageUrl: string, topK: number = 5,
   }
 };
 
-export const findSimilarImagesByUpload = async (file: File, topK: number = 50, dataset?: string) => {
+export const findSimilarImagesByUpload = async (file: File, topK: number = 50, dataset?: string, model: string = 'siglip') => {
   try {
     const formData = new FormData();
     formData.append('file', file);
@@ -36,7 +38,8 @@ export const findSimilarImagesByUpload = async (file: File, topK: number = 50, d
       formData.append('dataset', dataset);
     }
     
-    const response = await apiClient.post(`/similarity-upload?top_k=${topK}${dataset ? `&dataset=${dataset}` : ''}`, formData, {
+    // Add model to query params
+    const response = await apiClient.post(`/similarity-upload?top_k=${topK}${dataset ? `&dataset=${dataset}` : ''}&model=${model}`, formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
       },

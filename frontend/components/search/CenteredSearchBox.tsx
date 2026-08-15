@@ -4,7 +4,6 @@ import { Search, Sparkles, ImageIcon } from 'lucide-react';
 import SearchQueryBox from './SearchQueryBox';
 import ImageUploadArea from './ImageUploadArea';
 import FilterPanel from './FilterPanel';
-import SearchModeToggle from './SearchModeToggle';
 import Button from '@/components/ui/Button';
 
 interface CenteredSearchBoxProps {
@@ -12,17 +11,15 @@ interface CenteredSearchBoxProps {
   ocr: string;
   asr: string;
   imageUrl: string;
-  isAutoMode: boolean;
+  model: string;
   onQueryChange: (value: string) => void;
   onOcrChange: (value: string) => void;
   onAsrChange: (value: string) => void;
   onImageUrlChange: (value: string) => void;
-  onAutoModeChange: (value: boolean) => void;
+  onModelChange: (value: string) => void;
   onImageSelect: (file: File) => void;
   onImageClear: () => void;
   onManualSearch?: () => void;
-  dataset: string; // Add dataset
-  onDatasetChange: (value: string) => void; // Add onDatasetChange
 }
 
 export default function CenteredSearchBox({
@@ -30,17 +27,15 @@ export default function CenteredSearchBox({
   ocr,
   asr,
   imageUrl,
-  isAutoMode,
+  model,
   onQueryChange,
   onOcrChange,
   onAsrChange,
   onImageUrlChange,
-  onAutoModeChange,
+  onModelChange,
   onImageSelect,
   onImageClear,
   onManualSearch,
-  dataset, // Destructure dataset
-  onDatasetChange, // Destructure onDatasetChange
 }: CenteredSearchBoxProps) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-purple-50 px-4 animate-fadeIn">
@@ -59,28 +54,6 @@ export default function CenteredSearchBox({
           </p>
         </div>
 
-        {/* Search Mode Toggle and Dataset Selection */}
-        <div className="flex justify-center flex-col sm:flex-row gap-4 mb-6 animate-slideUp" style={{ animationDelay: '100ms' }}>
-          <SearchModeToggle
-            isAutoMode={isAutoMode}
-            onChange={onAutoModeChange}
-          />
-          {/* Dataset Selection */}
-          <div className="flex flex-col justify-center">
-            <label htmlFor="dataset-select" className="sr-only">
-              Chọn Dataset
-            </label>
-            <select
-              id="dataset-select"
-              value={dataset}
-              onChange={(e) => onDatasetChange(e.target.value)}
-              className="block w-full sm:w-auto px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm text-gray-700 bg-white"
-            >
-              <option value="video">Video Frames</option>
-              <option value="flickr30k">Flickr30k Images</option>
-            </select>
-          </div>
-        </div>
 
         {/* Main Search Card */}
         <div className="bg-white rounded-2xl shadow-xl border border-gray-200 overflow-hidden hover:shadow-2xl transition-shadow duration-300 animate-slideUp" style={{ animationDelay: '200ms' }}>
@@ -116,14 +89,17 @@ export default function CenteredSearchBox({
                 ocr={ocr}
                 asr={asr}
                 imageUrl={imageUrl}
+                model={model}
                 onOcrChange={onOcrChange}
                 onAsrChange={onAsrChange}
                 onImageUrlChange={onImageUrlChange}
+                onModelChange={onModelChange}
+                onSubmit={onManualSearch}
               />
             </div>
 
-            {/* Manual Search Button - chỉ hiện khi ở manual mode */}
-            {!isAutoMode && onManualSearch && (
+            {/* Search Button */}
+            {onManualSearch && (
               <div className="pt-4">
                 <Button
                   onClick={onManualSearch}
@@ -139,11 +115,7 @@ export default function CenteredSearchBox({
           {/* Footer Hint */}
           <div className="bg-gradient-to-r from-blue-50 to-purple-50 px-8 py-4 border-t border-gray-200">
             <p className="text-sm text-gray-600 text-center">
-              {isAutoMode ? (
-                <>💡 Chế độ tự động: Kết quả sẽ tự động cập nhật khi bạn nhập</>
-              ) : (
-                <>💡 Chế độ thủ công: Nhấn nút &quot;Tìm kiếm&quot; để xem kết quả</>
-              )}
+              💡 Nhập từ khóa và nhấn Enter hoặc nút &quot;Tìm kiếm&quot; để xem kết quả
             </p>
           </div>
         </div>
