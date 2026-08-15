@@ -324,7 +324,7 @@ def run_ocr_stage(
     args,
     on_video_done=None,
 ) -> None:
-    """Run PP-OCRv6 detection and fine-tuned Qwen recognition per keyframe."""
+    """Run fine-tuned Qwen OCR on full frames or Paddle-detected crops."""
     if not records_by_video:
         return
 
@@ -353,6 +353,7 @@ def run_ocr_stage(
         prompt_mode=args.ocr_prompt_mode,
         prompt_override=args.ocr_prompt_override,
         cpu_max_memory_gib=args.ocr_cpu_max_memory_gib,
+        use_detector=args.ocr_mode == "detector_crops",
     )
     service.load_model()
     try:
@@ -364,29 +365,51 @@ def run_ocr_stage(
                     images = _load_rgb_images(
                         [Path(record["keyframe_path"]) for record in batch_records]
                     )
-                    regions_batch = service.extract_regions_batch(images)
-                    if len(regions_batch) != len(batch_records):
-                        raise RuntimeError(
-                            f"OCR returned {len(regions_batch)} image results for "
-                            f"a batch of {len(batch_records)}"
-                        )
-                    for record, regions in zip(batch_records, regions_batch):
-                        record["ocr_text"] = "\n".join(
-                            region["text"] for region in regions
-                        )
-                        # Qwen is generative and has no calibrated score.
-                        record["ocr_confidence"] = json.dumps(
-                            [region["detection_score"] for region in regions]
-                        )
+                    if args.ocr_mode == "full_frame":
+                        texts = service.extract_full_frames_batch(images)
+                        if len(texts) != len(batch_records):
+                            raise RuntimeError(
+                                f"OCR returned {len(texts)} texts for a batch of "
+                                f"{len(batch_records)} full frames"
+                            )
+                        for record, text in zip(batch_records, texts):
+                            record["ocr_text"] = text
+                            record["ocr_confidence"] = "[]"
+                    else:
+                        regions_batch = service.extract_regions_batch(images)
+                        if len(regions_batch) != len(batch_records):
+                            raise RuntimeError(
+                                f"OCR returned {len(regions_batch)} image results "
+                                f"for a batch of {len(batch_records)}"
+                            )
+                        for record, regions in zip(batch_records, regions_batch):
+                            record["ocr_text"] = "\n".join(
+                                region["text"] for region in regions
+                            )
+                            # Qwen is generative and has no calibrated score.
+                            record["ocr_confidence"] = json.dumps(
+                                [
+                                    region["detection_score"]
+                                    for region in regions
+                                ]
+                            )
                     progress.update(len(batch_records))
             cache_stats = service.overlay_cache_stats()
-            logger.info(
-                f"OCR overlay cache for {video_path.name}: "
-                f"{cache_stats['regions']} regions, "
-                f"{cache_stats['hits']} hits, {cache_stats['misses']} Qwen crops, "
-                f"detection={cache_stats['detection_seconds']:.1f}s, "
-                f"recognition={cache_stats['recognition_seconds']:.1f}s"
-            )
+            if args.ocr_mode == "full_frame":
+                logger.info(
+                    f"Full-frame Qwen OCR for {video_path.name}: "
+                    f"{cache_stats['full_frames']} frames, "
+                    f"recognition={cache_stats['recognition_seconds']:.1f}s"
+                )
+            else:
+                logger.info(
+                    f"OCR overlay cache for {video_path.name}: "
+                    f"{cache_stats['regions']} regions, "
+                    f"{cache_stats['hits']} hits, "
+                    f"{cache_stats['misses']} Qwen crops, "
+                    f"detection={cache_stats['detection_seconds']:.1f}s, "
+                    f"recognition={cache_stats['recognition_seconds']:.1f}s"
+                )
             if on_video_done is not None:
                 on_video_done(video_path, records)
     finally:
@@ -409,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "SigLIP keyframe extraction, SigLIP + Qwen embeddings, and "
-            "PP-OCRv6 + fine-tuned Qwen OCR"
+            "full-frame or detection-assisted fine-tuned Qwen OCR"
         )
     )
     source = parser.add_mutually_exclusive_group(required=True)
@@ -476,6 +499,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="PP-OCRv6_medium_det",
     )
     parser.add_argument(
+        "--ocr_mode",
+        choices=("full_frame", "detector_crops"),
+        default="detector_crops",
+        help="Run Qwen on each full keyframe or on Paddle-detected text crops",
+    )
+    parser.add_argument(
         "--ocr_detector_model_dir",
         default=None,
         help="Local Paddle detector directory; avoids runtime model download",
@@ -540,9 +569,11 @@ def validate_args(args) -> None:
         raise ValueError("ocr_detector_box_threshold must be in [0, 1]")
     if not Path(args.ocr_model_dir).expanduser().exists():
         raise FileNotFoundError(f"OCR model directory not found: {args.ocr_model_dir}")
-    if args.ocr_detector_model_dir and not Path(
-        args.ocr_detector_model_dir
-    ).expanduser().is_dir():
+    if (
+        args.ocr_mode == "detector_crops"
+        and args.ocr_detector_model_dir
+        and not Path(args.ocr_detector_model_dir).expanduser().is_dir()
+    ):
         raise FileNotFoundError(
             f"OCR detector directory not found: {args.ocr_detector_model_dir}"
         )
@@ -554,6 +585,11 @@ def main() -> None:
     logger.info(f"HF_HOME={os.environ['HF_HOME']}")
     logger.info(
         f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '<unchanged>')}"
+    )
+    logger.info(
+        f"OCR mode={args.ocr_mode}; batch={args.ocr_batch_size}; "
+        f"image_max_side={args.ocr_image_max_side}; "
+        f"max_new_tokens={args.ocr_max_new_tokens}"
     )
 
     video_paths = resolve_video_files(args)

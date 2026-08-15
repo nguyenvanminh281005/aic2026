@@ -1,4 +1,4 @@
-"""PP-OCRv6 text detection followed by fine-tuned Qwen3.5 recognition."""
+"""Fine-tuned Qwen3.5 OCR with optional PP-OCRv6 text detection."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from backend.app.services.ai.base import BaseAIModel
 
 
 class PaddleQwenOCRService(BaseAIModel):
-    """Detect text on CPU and recognize each crop with a Qwen3.5 LoRA."""
+    """Run full-frame Qwen OCR or Paddle detection followed by Qwen OCR."""
 
     PROMPT_MARKDOWN = (
         "Extract all text from this document. Preserve the layout and use Markdown "
@@ -56,6 +56,7 @@ class PaddleQwenOCRService(BaseAIModel):
         prompt_mode: str = "handwriting",
         prompt_override: str | None = None,
         cpu_max_memory_gib: int = 24,
+        use_detector: bool = True,
     ):
         super().__init__()
         self.model_dir = Path(model_dir).expanduser().resolve()
@@ -92,6 +93,7 @@ class PaddleQwenOCRService(BaseAIModel):
         self.overlay_hash_distance = overlay_hash_distance
         self.overlay_min_iou = overlay_min_iou
         self.cpu_max_memory_gib = cpu_max_memory_gib
+        self.use_detector = use_detector
 
         if prompt_mode not in {"markdown", "handwriting"}:
             raise ValueError("prompt_mode must be 'markdown' or 'handwriting'")
@@ -142,12 +144,15 @@ class PaddleQwenOCRService(BaseAIModel):
             return
         if not self.model_dir.exists():
             raise FileNotFoundError(f"OCR model directory not found: {self.model_dir}")
-        if self.detector_model_dir and not self.detector_model_dir.is_dir():
+        if (
+            self.use_detector
+            and self.detector_model_dir
+            and not self.detector_model_dir.is_dir()
+        ):
             raise FileNotFoundError(
                 f"OCR detector directory not found: {self.detector_model_dir}"
             )
 
-        import paddle
         import torch
         from peft import PeftModel
         from transformers import (
@@ -174,25 +179,31 @@ class PaddleQwenOCRService(BaseAIModel):
                 f"base_model_name_or_path is missing from {adapter_config_path}"
             )
 
-        paddle.set_device(self.detector_device)
-        logger.info(
-            f"Loading OCR detector {self.detector_model} on {self.detector_device} "
-            f"from {self.detector_model_dir or 'official model cache'}; "
-            f"batch={self.detector_batch_size}, "
-            f"MKL-DNN={self.detector_enable_mkldnn}, "
-            f"CPU threads={self.detector_cpu_threads}"
-        )
-        try:
-            self.detector = self._create_detector()
-        except Exception as exc:
-            if not self._can_retry_without_mkldnn(exc):
-                raise
-            logger.warning(
-                f"MKL-DNN detector initialization failed ({exc!r}); "
-                "retrying without MKL-DNN"
+        if self.use_detector:
+            import paddle
+
+            paddle.set_device(self.detector_device)
+            logger.info(
+                f"Loading OCR detector {self.detector_model} on "
+                f"{self.detector_device} from "
+                f"{self.detector_model_dir or 'official model cache'}; "
+                f"batch={self.detector_batch_size}, "
+                f"MKL-DNN={self.detector_enable_mkldnn}, "
+                f"CPU threads={self.detector_cpu_threads}"
             )
-            self.detector_enable_mkldnn = False
-            self.detector = self._create_detector()
+            try:
+                self.detector = self._create_detector()
+            except Exception as exc:
+                if not self._can_retry_without_mkldnn(exc):
+                    raise
+                logger.warning(
+                    f"MKL-DNN detector initialization failed ({exc!r}); "
+                    "retrying without MKL-DNN"
+                )
+                self.detector_enable_mkldnn = False
+                self.detector = self._create_detector()
+        else:
+            logger.info("Full-frame Qwen OCR enabled; skipping text detection")
 
         dtype = self._compute_dtype(torch)
         quantization_config = BitsAndBytesConfig(
@@ -581,6 +592,7 @@ class PaddleQwenOCRService(BaseAIModel):
         self._detected_region_count = 0
         self._detection_seconds = 0.0
         self._recognition_seconds = 0.0
+        self._full_frame_count = 0
 
     def overlay_cache_stats(self) -> dict[str, int | float]:
         return {
@@ -588,6 +600,7 @@ class PaddleQwenOCRService(BaseAIModel):
             "misses": self._overlay_cache_misses,
             "entries": sum(len(entries) for entries in self._overlay_cache.values()),
             "regions": self._detected_region_count,
+            "full_frames": self._full_frame_count,
             "detection_seconds": self._detection_seconds,
             "recognition_seconds": self._recognition_seconds,
         }
@@ -787,6 +800,19 @@ class PaddleQwenOCRService(BaseAIModel):
             results[item["image_index"]].append(item["region"])
 
         return results
+
+    def extract_full_frames_batch(
+        self,
+        images: list[Image.Image | np.ndarray],
+    ) -> list[str]:
+        """Recognize each complete image without text detection or cropping."""
+        self.check_loaded()
+        images_bgr = [self._to_bgr(image) for image in images]
+        recognition_started = time.perf_counter()
+        texts = self._recognize_batch_resilient(images_bgr)
+        self._recognition_seconds += time.perf_counter() - recognition_started
+        self._full_frame_count += len(images_bgr)
+        return texts
 
     def extract_regions(self, image: Image.Image | np.ndarray) -> list[dict]:
         return self.extract_regions_batch([image])[0]

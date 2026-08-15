@@ -258,6 +258,37 @@ class PrepareDataTests(unittest.TestCase):
             self.assertEqual(texts, ["1", "2", "3", "4"])
             self.assertEqual(attempted_batch_lengths, [4, 2, 1, 1, 2, 1, 1])
 
+    def test_full_frame_ocr_bypasses_detection_and_preserves_image_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = PaddleQwenOCRService(
+                model_dir=tmp,
+                recognition_batch_size=2,
+                use_detector=False,
+            )
+            service._model = object()
+            service._detect_batch_resilient = lambda _images: self.fail(
+                "full-frame OCR must not call text detection"
+            )
+            batch_lengths = []
+
+            def recognize(images):
+                batch_lengths.append(len(images))
+                return [f"frame-{int(image[0, 0, 0])}" for image in images]
+
+            service._recognize_batch = recognize
+            images = [
+                np.full((4, 6, 3), 10, dtype=np.uint8),
+                np.full((4, 6, 3), 20, dtype=np.uint8),
+            ]
+
+            texts = service.extract_full_frames_batch(images)
+
+            self.assertEqual(texts, ["frame-10", "frame-20"])
+            self.assertEqual(batch_lengths, [2])
+            stats = service.overlay_cache_stats()
+            self.assertEqual(stats["full_frames"], 2)
+            self.assertEqual(stats["regions"], 0)
+
     def test_paddle_detector_receives_image_batch(self):
         class FakeDetector:
             def __init__(self):
