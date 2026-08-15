@@ -152,9 +152,15 @@ class SigLIPService(BaseAIModel):
     def get_text_embedding(self, text: str):
         """Generate normalized embedding for a search query text."""
         self.check_loaded()
+        
+        # Match SigLIP training-time contract
+        formatted_text = f"This is a photo of {text}."
+        
         inputs = self.processor(
-            text=[text],
-            padding=True,
+            text=[formatted_text],
+            padding='max_length',
+            truncation=True,
+            max_length=64,
             return_tensors="pt",
         ).to(self.device)
         
@@ -183,9 +189,13 @@ class SigLIPService(BaseAIModel):
         
         for start in range(0, len(texts), self.batch_size):
             batch_texts = texts[start:start + self.batch_size]
+            formatted_texts = [f"This is a photo of {t}." for t in batch_texts]
+            
             inputs = self.processor(
-                text=batch_texts,
-                padding=True,
+                text=formatted_texts,
+                padding='max_length',
+                truncation=True,
+                max_length=64,
                 return_tensors="pt",
             ).to(self.device)
             

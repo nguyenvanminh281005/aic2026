@@ -5,10 +5,10 @@ class Settings(BaseSettings):
     MILVUS_HOST: str = "localhost"
     MILVUS_PORT: int = 19530
     
-    # Data Directories
-    DATA_DIR: str = "../data_aic"
-    VIDEO_DIR: str = "../data_aic"  # Default to data root
-    FRAME_DIR: str = "../data_aic/keyframes" # Default to keyframes subdir
+    # Data Directories (Absolute paths to avoid cwd issues)
+    DATA_DIR: str = "/mnt/data/KHTN2023/AIC2026/data_aic"
+    VIDEO_DIR: str = "/mnt/data/KHTN2023/AIC2026/data_aic"
+    FRAME_DIR: str = "/mnt/data/KHTN2023/AIC2026/data_aic/keyframes"
 
     class Config:
         env_file = ".env"
