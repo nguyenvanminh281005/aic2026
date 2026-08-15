@@ -157,7 +157,7 @@ export default function SearchPage() {
         const response = await queryFrames({
           text: searchQuery.trim(),
           language: 'vi', // Default language, có thể thêm selector
-          model: 'longclip', // Default model, có thể thêm selector
+          model: 'qwen', // Default model, có thể thêm selector
           searchMethod: 'similarity', // Default method
           ocrText: searchOcr.trim(),
           asrText: searchAsr.trim(),
@@ -401,4 +401,3 @@ export default function SearchPage() {
     </main>
   );
 }
-

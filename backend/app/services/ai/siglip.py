@@ -40,10 +40,18 @@ class SigLIPService(BaseAIModel):
                 f"Loading SigLIP2 model: {self.model_name} "
                 f"on {self.device} ({dtype})"
             )
-            self.processor = AutoProcessor.from_pretrained(
-                self.model_name,
-                backend="pil",
-            )
+            try:
+                self.processor = AutoProcessor.from_pretrained(
+                    self.model_name,
+                    backend="torchvision",
+                )
+                logger.info("SigLIP2 image processor backend: torchvision")
+            except (TypeError, ValueError) as exc:
+                logger.warning(
+                    f"Torchvision processor unavailable ({exc!r}); "
+                    "falling back to the default image processor"
+                )
+                self.processor = AutoProcessor.from_pretrained(self.model_name)
             self._model = AutoModel.from_pretrained(
                 self.model_name,
                 dtype=dtype,
@@ -81,7 +89,7 @@ class SigLIPService(BaseAIModel):
     def get_image_embedding(self, image: Image.Image):
         """Generate normalized embedding for a single PIL image."""
         self.check_loaded()
-        inputs = self.processor(images=image, return_tensors="pt").to(self.device)
+        inputs = self._prepare_image_inputs([image])
         if "pixel_values" in inputs:
             inputs["pixel_values"] = inputs["pixel_values"].to(self._model.dtype)
             
@@ -111,7 +119,7 @@ class SigLIPService(BaseAIModel):
         
         for start in range(0, len(images), self.batch_size):
             batch_images = images[start:start + self.batch_size]
-            inputs = self.processor(images=batch_images, return_tensors="pt").to(self.device)
+            inputs = self._prepare_image_inputs(batch_images)
             
             if "pixel_values" in inputs:
                 inputs["pixel_values"] = inputs["pixel_values"].to(self._model.dtype)
@@ -129,6 +137,17 @@ class SigLIPService(BaseAIModel):
         # L2 normalize
         norms = np.linalg.norm(features_np, axis=1, keepdims=True)
         return features_np / np.clip(norms, a_min=1e-10, a_max=None)
+
+    def _prepare_image_inputs(self, images: list):
+        try:
+            inputs = self.processor(
+                images=images,
+                return_tensors="pt",
+                device=self.device,
+            )
+        except (TypeError, ValueError):
+            inputs = self.processor(images=images, return_tensors="pt")
+        return inputs.to(self.device)
 
     def get_text_embedding(self, text: str):
         """Generate normalized embedding for a search query text."""
