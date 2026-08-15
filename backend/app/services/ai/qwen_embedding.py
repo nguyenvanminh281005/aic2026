@@ -198,7 +198,7 @@ class QwenEmbeddingService(BaseAIModel):
         if not chunks:
             return np.empty((0, 2048), dtype=np.float32)
         embeddings = np.concatenate(chunks, axis=0)
-        return np.array(embeddings, dtype=np.float32)
+        return self._normalise(np.array(embeddings, dtype=np.float32))
 
     # ------------------------------------------------------------------
     # Image-specific API (mirrors siglip.py)

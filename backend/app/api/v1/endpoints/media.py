@@ -63,7 +63,11 @@ async def get_frame_image(filename: str):
     if not filename.endswith(".jpg"):
         filename += ".jpg"
 
-    path = os.path.join(settings.FRAME_DIR, filename)
+    # Extract video name (e.g., L30_V083 from L30_V083_frame_002173)
+    video_name = filename.split("_frame_")[0]
+    
+    # Path is FRAME_DIR / video_name / filename
+    path = os.path.join(settings.FRAME_DIR, video_name, filename)
     
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Frame image not found")

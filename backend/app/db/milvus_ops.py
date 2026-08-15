@@ -9,8 +9,9 @@ class MilvusService:
     def __init__(self):
         self.host = settings.MILVUS_HOST
         self.port = settings.MILVUS_PORT
-        self.collection_name = "video_collection"
-        self.dim = 1152 # Dimension for siglip-so400m
+        self.collection_name = "aic2026"
+        self.siglip_dim = 1152 # Dimension for siglip
+        self.qwen_dim = 2048   # Dimension for qwen embedding (adjust if needed)
         self.client = None
         self.executor = ThreadPoolExecutor(max_workers=10) # For non-blocking IO
 
@@ -45,20 +46,17 @@ class MilvusService:
         schema = self.client.create_schema(
             auto_id=True,
             enable_dynamic_field=False,
-            description="Video Frames/Shots Multi-modal Collection"
+            description="AIC 2026 Multi-modal Collection"
         )
         
         schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True, auto_id=True)
         schema.add_field(field_name="video_source", datatype=DataType.VARCHAR, max_length=512)
         schema.add_field(field_name="shot_id", datatype=DataType.VARCHAR, max_length=256)
-        schema.add_field(field_name="frame_idx", datatype=DataType.INT64)
-        schema.add_field(field_name="start_time", datatype=DataType.FLOAT)
-        schema.add_field(field_name="end_time", datatype=DataType.FLOAT)
-        schema.add_field(field_name="visual_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.dim)
-        schema.add_field(field_name="ocr_text", datatype=DataType.VARCHAR, max_length=8192)
-        schema.add_field(field_name="asr_text", datatype=DataType.VARCHAR, max_length=8192)
-        schema.add_field(field_name="detected_objects", datatype=DataType.VARCHAR, max_length=2048)
-        schema.add_field(field_name="metadata", datatype=DataType.JSON)
+        schema.add_field(field_name="siglip_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.siglip_dim)
+        schema.add_field(field_name="qwen_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.qwen_dim)
+        schema.add_field(field_name="ocr_text", datatype=DataType.VARCHAR, max_length=30000)
+        schema.add_field(field_name="asr_text", datatype=DataType.VARCHAR, max_length=30000)
+        schema.add_field(field_name="detect_object", datatype=DataType.VARCHAR, max_length=10000)
         
         self.client.create_collection(
             collection_name=self.collection_name,
@@ -74,9 +72,17 @@ class MilvusService:
         if self.client:
             index_params = self.client.prepare_index_params()
             
-            # Visual Embedding Index (HNSW)
+            # Siglip Embedding Index (HNSW)
             index_params.add_index(
-                field_name="visual_embedding",
+                field_name="siglip_embedding",
+                metric_type="COSINE", 
+                index_type="HNSW",
+                params={"M": 16, "efConstruction": 200}
+            )
+
+            # Qwen Embedding Index (HNSW)
+            index_params.add_index(
+                field_name="qwen_embedding",
                 metric_type="COSINE", 
                 index_type="HNSW",
                 params={"M": 16, "efConstruction": 200}
@@ -96,7 +102,7 @@ class MilvusService:
                 collection_name=self.collection_name,
                 index_params=index_params
             )
-            logger.info("Indices created for visual_embedding, ocr_text, and asr_text.")
+            logger.info("Indices created for siglip_embedding, qwen_embedding, ocr_text, and asr_text.")
 
     def insert_data(self, data: list):
         """
@@ -115,7 +121,7 @@ class MilvusService:
             logger.error(f"Failed to insert data: {e}")
             raise e
 
-    async def search_vectors(self, vectors, top_k=10, expr=None):
+    async def search_vectors(self, vectors, search_field="siglip_embedding", top_k=10, expr=None):
         """
         Async search for similar vectors with optional filtering using MilvusClient.
         """
@@ -136,11 +142,11 @@ class MilvusService:
             return self.client.search(
                 collection_name=self.collection_name,
                 data=vectors, 
-                anns_field="visual_embedding", 
+                anns_field=search_field, 
                 search_params=search_params, 
                 limit=top_k, 
                 filter=expr,
-                output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+                output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
             )
             
         try:

@@ -7,8 +7,11 @@ import glob
 from PIL import Image
 import requests
 import numpy as np
+from collections import defaultdict
+from difflib import SequenceMatcher
 
 from backend.app.services.ai.siglip import siglip_service
+from backend.app.services.ai.qwen_embedding import qwen_embedding_service
 from backend.app.db.milvus_ops import milvus_service
 from backend.app.core.config import settings
 from backend.app.core.path_utils import resolve_video_path
@@ -34,6 +37,7 @@ class SimilarityParams(BaseModel):
     image_url: str
     top_k: Optional[int] = 50
     dataset: Optional[str] = None
+    model: Optional[str] = 'siglip'
 
 class SubmitRelevantParams(BaseModel):
     frame_id: str
@@ -49,86 +53,171 @@ def load_image_from_url_or_path(img_url: str) -> Image.Image:
     filename = os.path.basename(img_url)
     if not filename.endswith(".jpg"):
         filename += ".jpg"
-    path = os.path.join(settings.FRAME_DIR, filename)
+        
+    # Attempt to extract subfolder (e.g., L01_V001 from L01_V001_frame_0001 or L01_V001_shot_0001)
+    import re
+    match = re.match(r"(L\d+_V\d+)", filename)
+    video_name = match.group(1) if match else ""
+    
+    path = os.path.join(settings.FRAME_DIR, video_name, filename)
+    if not os.path.exists(path):
+        # fallback to flat directory
+        path = os.path.join(settings.FRAME_DIR, filename)
+
     if os.path.exists(path):
         return Image.open(path).convert('RGB')
         
     # If it's a web URL:
-    response = requests.get(img_url, timeout=10)
-    return Image.open(io.BytesIO(response.content)).convert('RGB')
+    if img_url.startswith("http://") or img_url.startswith("https://"):
+        try:
+            response = requests.get(img_url, timeout=10)
+            response.raise_for_status()
+            return Image.open(io.BytesIO(response.content)).convert('RGB')
+        except Exception as e:
+            raise ValueError(f"Could not fetch image from URL: {e}")
+            
+    raise ValueError(f"Image not found locally at {path} and is not a valid HTTP URL: {img_url}")
+
+def calculate_similarity(query: str, text: str) -> float:
+    if not query or not text:
+        return 0.0
+    return SequenceMatcher(None, query.lower(), text.lower()).ratio()
+
+def build_case_insensitive_filter(field: str, q: str) -> str:
+    """Builds a case-insensitive OR filter for Milvus"""
+    q = q.strip()
+    variants = list(set([q.lower(), q.capitalize(), q.upper(), q.title(), q]))
+    conditions = [f'{field} like "%{v}%"' for v in variants]
+    return "(" + " or ".join(conditions) + ")"
 
 async def execute_query(params: QueryParams, limit: int = 100):
     col_name = params.collection_name or milvus_service.collection_name
     
-    # Build filter expression
-    filters = []
-    if params.ocr_text and params.ocr_text.strip():
-        filters.append(f'ocr_text like "%{params.ocr_text.strip()}%"')
-    if params.asr_text and params.asr_text.strip():
-        filters.append(f'asr_text like "%{params.asr_text.strip()}%"')
-    if params.object_text and params.object_text.strip():
-        filters.append(f'detected_objects like "%{params.object_text.strip()}%"')
-        
-    filter_expr = " and ".join(filters) if filters else None
-    
     if milvus_service.client is None:
         milvus_service.connect()
+    milvus_service.client.load_collection(col_name)
     
-    results = []
+    modality_results = {}
+    pool_size = limit * 5  # Retrieve more candidates for better rank fusion
     
+    # 1. Vector Search (SigLIP text-to-image)
     if params.text and params.text.strip():
-        # Generate text embedding using SigLIP
-        if not siglip_service.is_loaded:
-            siglip_service.load_model()
-        query_emb = siglip_service.get_text_embedding(params.text.strip())
+        vector_query = params.text.strip()
         
-        milvus_service.client.load_collection(col_name)
+        if params.model == 'qwen':
+            if not qwen_embedding_service.is_loaded:
+                qwen_embedding_service.load_model()
+            query_emb = qwen_embedding_service.get_text_embedding(vector_query)
+            anns_field = "qwen_embedding"
+        else:
+            if not siglip_service.is_loaded:
+                siglip_service.load_model()
+            query_emb = siglip_service.get_text_embedding(vector_query)
+            anns_field = "siglip_embedding"
         
-        search_params = {
-            "metric_type": "COSINE",
-            "params": {"ef": 128},
-        }
-        
+        search_params = {"metric_type": "COSINE", "params": {"ef": max(128, pool_size)}}
         raw_results = milvus_service.client.search(
             collection_name=col_name,
             data=[query_emb.tolist()],
-            anns_field="visual_embedding",
+            anns_field=anns_field,
             search_params=search_params,
-            limit=limit,
-            filter=filter_expr,
-            output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+            limit=pool_size,
+            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
         )
-        
         if raw_results and len(raw_results) > 0:
-            for hit in raw_results[0]:
-                score = float(hit.get("distance", 0.0))
+            modality_results['vector'] = list(raw_results[0])
+
+    # 2. OCR Match Ranking
+    if params.ocr_text and params.ocr_text.strip():
+        ocr_q = params.ocr_text.strip()
+        ocr_filter = build_case_insensitive_filter("ocr_text", ocr_q)
+        ocr_hits = milvus_service.client.query(
+            collection_name=col_name,
+            filter=ocr_filter,
+            limit=pool_size,
+            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        )
+        if ocr_hits:
+            # Sort by text similarity locally
+            ocr_hits.sort(key=lambda x: calculate_similarity(ocr_q, x.get("ocr_text", "")), reverse=True)
+            modality_results['ocr'] = ocr_hits
+
+    # 3. ASR Match Ranking
+    if params.asr_text and params.asr_text.strip():
+        asr_q = params.asr_text.strip()
+        asr_filter = build_case_insensitive_filter("asr_text", asr_q)
+        asr_hits = milvus_service.client.query(
+            collection_name=col_name,
+            filter=asr_filter,
+            limit=pool_size,
+            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        )
+        if asr_hits:
+            asr_hits.sort(key=lambda x: calculate_similarity(asr_q, x.get("asr_text", "")), reverse=True)
+            modality_results['asr'] = asr_hits
+
+    # 4. Object Match Ranking
+    if params.object_text and params.object_text.strip():
+        obj_q = params.object_text.strip()
+        obj_filter = build_case_insensitive_filter("detected_objects", obj_q)
+        obj_hits = milvus_service.client.query(
+            collection_name=col_name,
+            filter=obj_filter,
+            limit=pool_size,
+            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        )
+        if obj_hits:
+            obj_hits.sort(key=lambda x: calculate_similarity(obj_q, x.get("detect_object", "")), reverse=True)
+            modality_results['object'] = obj_hits
+
+    results = []
+    
+    # 5. Apply Reciprocal Rank Fusion (RRF)
+    if modality_results:
+        k = 60 # Standard constant for RRF
+        rrf_scores = defaultdict(float)
+        metadata = {}
+        
+        for mod, hits in modality_results.items():
+            for rank, hit in enumerate(hits):
                 video_path = hit.get("video_source", "")
                 video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
                 shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
                 
-                results.append({
-                    "frame_id": shot_id,
-                    "video_id": video_id,
-                    "timestamp": float(hit.get("start_time", 0.0)),
-                    "image_url": f"/frames/{shot_id}",
-                    "score": score,
-                    "ocr_text": hit.get("ocr_text", ""),
-                    "asr_text": hit.get("asr_text", ""),
-                    "object_text": hit.get("detected_objects", "")
-                })
+                # RRF formula: 1 / (k + rank)
+                rrf_scores[shot_id] += 1.0 / (k + rank + 1)
+                
+                if shot_id not in metadata:
+                    metadata[shot_id] = {
+                        "hit": hit,
+                        "video_id": video_id,
+                        "timestamp": float(hit.get("start_time", 0.0))
+                    }
+                    
+        # Sort fused results by final RRF score
+        sorted_shots = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:limit]
+        
+        for shot_id, score in sorted_shots:
+            meta = metadata[shot_id]
+            hit = meta["hit"]
+            results.append({
+                "frame_id": shot_id,
+                "video_id": meta["video_id"],
+                "timestamp": meta["timestamp"],
+                "image_url": f"/frames/{shot_id}",
+                "score": score,
+                "ocr_text": hit.get("ocr_text", ""),
+                "asr_text": hit.get("asr_text", ""),
+                "object_text": hit.get("detect_object", "")
+            })
     else:
-        # Pure scalar query
-        if not filter_expr:
-            filter_expr = 'id > 0'
-            
-        milvus_service.client.load_collection(col_name)
+        # Fallback if no search modalities were triggered
         raw_results = milvus_service.client.query(
             collection_name=col_name,
-            filter=filter_expr,
+            filter='id > 0',
             limit=limit,
-            output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
         )
-        
         if raw_results:
             for hit in raw_results:
                 video_path = hit.get("video_source", "")
@@ -140,10 +229,10 @@ async def execute_query(params: QueryParams, limit: int = 100):
                     "video_id": video_id,
                     "timestamp": float(hit.get("start_time", 0.0)),
                     "image_url": f"/frames/{shot_id}",
-                    "score": 1.0,
+                    "score": 0.0,
                     "ocr_text": hit.get("ocr_text", ""),
                     "asr_text": hit.get("asr_text", ""),
-                    "object_text": hit.get("detected_objects", "")
+                    "object_text": hit.get("detect_object", "")
                 })
                 
     return results
@@ -162,21 +251,28 @@ async def dual_query(params: QueryParams):
 
 @router.post("/similarity")
 async def similarity(params: SimilarityParams):
-    return await execute_similarity_search(params.image_url, params.top_k, params.dataset)
+    return await execute_similarity_search(params.image_url, params.top_k, params.dataset, params.model)
 
 @router.post("/similarity-url")
 async def similarity_url(params: SimilarityParams):
-    return await execute_similarity_search(params.image_url, params.top_k, params.dataset)
+    return await execute_similarity_search(params.image_url, params.top_k, params.dataset, params.model)
 
-async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: str = None):
+async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: str = None, model: str = 'siglip'):
     try:
         image = load_image_from_url_or_path(image_url)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to load image from {image_url}: {e}")
         
-    if not siglip_service.is_loaded:
-        siglip_service.load_model()
-    query_emb = siglip_service.get_image_embedding(image)
+    if model == 'qwen':
+        if not qwen_embedding_service.is_loaded:
+            qwen_embedding_service.load_model()
+        query_emb = qwen_embedding_service.get_image_embedding(image)
+        anns_field = "qwen_embedding"
+    else:
+        if not siglip_service.is_loaded:
+            siglip_service.load_model()
+        query_emb = siglip_service.get_image_embedding(image)
+        anns_field = "siglip_embedding"
     
     col_name = milvus_service.collection_name
     if milvus_service.client is None:
@@ -191,10 +287,10 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
     raw_results = milvus_service.client.search(
         collection_name=col_name,
         data=[query_emb.tolist()],
-        anns_field="visual_embedding",
+        anns_field=anns_field,
         search_params=search_params,
         limit=top_k,
-        output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
     )
     
     results = []
@@ -213,7 +309,7 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
                 "score": score,
                 "ocr_text": hit.get("ocr_text", ""),
                 "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detected_objects", "")
+                "object_text": hit.get("detect_object", "")
             })
             
     return results
@@ -222,7 +318,8 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
 async def similarity_upload(
     file: UploadFile = File(...),
     top_k: int = 50,
-    dataset: Optional[str] = None
+    dataset: Optional[str] = None,
+    model: Optional[str] = 'siglip'
 ):
     try:
         contents = await file.read()
@@ -230,9 +327,16 @@ async def similarity_upload(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process uploaded file: {e}")
         
-    if not siglip_service.is_loaded:
-        siglip_service.load_model()
-    query_emb = siglip_service.get_image_embedding(image)
+    if model == 'qwen':
+        if not qwen_embedding_service.is_loaded:
+            qwen_embedding_service.load_model()
+        query_emb = qwen_embedding_service.get_image_embedding(image)
+        anns_field = "qwen_embedding"
+    else:
+        if not siglip_service.is_loaded:
+            siglip_service.load_model()
+        query_emb = siglip_service.get_image_embedding(image)
+        anns_field = "siglip_embedding"
     
     col_name = milvus_service.collection_name
     if milvus_service.client is None:
@@ -247,10 +351,10 @@ async def similarity_upload(
     raw_results = milvus_service.client.search(
         collection_name=col_name,
         data=[query_emb.tolist()],
-        anns_field="visual_embedding",
+        anns_field=anns_field,
         search_params=search_params,
         limit=top_k,
-        output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
     )
     
     results = []
@@ -269,7 +373,7 @@ async def similarity_upload(
                 "score": score,
                 "ocr_text": hit.get("ocr_text", ""),
                 "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detected_objects", "")
+                "object_text": hit.get("detect_object", "")
             })
             
     return results
@@ -332,12 +436,12 @@ async def get_video_frames(video_id: str):
         collection_name=col_name,
         filter=f'video_source like "%{video_id}%"',
         limit=1000,
-        output_fields=["video_source", "shot_id", "frame_idx", "start_time", "end_time", "ocr_text", "asr_text", "detected_objects", "metadata"]
+        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
     )
     
     results = []
     if raw_results:
-        raw_results = sorted(raw_results, key=lambda x: x.get("start_time", 0.0))
+        raw_results = sorted(raw_results, key=lambda x: x.get("shot_id", ""))
         for hit in raw_results:
             video_path = hit.get("video_source", "")
             vid_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
@@ -351,7 +455,7 @@ async def get_video_frames(video_id: str):
                 "score": 1.0,
                 "ocr_text": hit.get("ocr_text", ""),
                 "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detected_objects", "")
+                "object_text": hit.get("detect_object", "")
             })
     return results
 

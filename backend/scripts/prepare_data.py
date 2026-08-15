@@ -13,7 +13,7 @@ from pathlib import Path
 def _bootstrap_environment() -> None:
     """Apply cache/GPU CLI options before importing Torch/Transformers services."""
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--hf_cache_dir", default="../data/cache/")
+    parser.add_argument("--hf_cache_dir", default="~/.cache/huggingface")
     parser.add_argument("--cuda_visible_devices", default=None)
     args, _ = parser.parse_known_args()
 
@@ -118,8 +118,20 @@ def _load_keyframe_metadata(video_path: Path, output_dir: Path) -> list[dict]:
     return metadata if isinstance(metadata, list) else []
 
 
-def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
-    """Extract original-size keyframes and produce SigLIP embeddings."""
+def run_siglip_stage(
+    video_paths: list[Path],
+    args,
+    parquet_dir: Path,
+) -> list[Path]:
+    """
+    Extract keyframes + SigLIP embeddings one video at a time.
+
+    Each video's records are written to a parquet file immediately after
+    processing, so RAM never holds more than one video's metadata at once.
+
+    Returns:
+        List of parquet files written (one per video with keyframes).
+    """
     from backend.app.services.ai.siglip import SigLIPService
     from backend.scripts.extract_keyframes_siglip import (
         extract_keyframes_from_video,
@@ -132,7 +144,8 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
     )
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    records_by_video: dict[Path, list[dict]] = {}
+    parquet_dir.mkdir(parents=True, exist_ok=True)
+    written_parquets: list[Path] = []
 
     service.load_model()
     try:
@@ -157,6 +170,10 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
                 valid_metadata.append(keyframe)
                 keyframe_paths.append(path)
 
+            if not valid_metadata:
+                logger.warning(f"No valid keyframes for {video_path.name}, skipping")
+                continue
+
             vectors = _embed_paths(
                 service,
                 keyframe_paths,
@@ -168,40 +185,51 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
                     f"{len(valid_metadata)} keyframes in {video_path.name}"
                 )
 
-            records = []
-            for keyframe, keyframe_path, vector in zip(
-                valid_metadata,
-                keyframe_paths,
-                vectors,
-            ):
-                records.append(
-                    {
-                        "video_source": video_path.name,
-                        "shot_id": keyframe["shot_id"],
-                        "frame_idx": int(keyframe["best_frame"]),
-                        "start_time": float(keyframe["start_time"]),
-                        "end_time": float(keyframe["end_time"]),
-                        "visual_embedding": json.dumps(vector.tolist()),
-                        "qwen_embedding": "[]",
-                        "ocr_text": "",
-                        "ocr_confidence": "[]",
-                        "asr_text": "",
-                        "detected_objects": "[]",
-                        "keyframe_path": str(keyframe_path),
-                    }
+            records = [
+                {
+                    "video_source": video_path.name,
+                    "shot_id": keyframe["shot_id"],
+                    "frame_idx": int(keyframe["best_frame"]),
+                    "start_time": float(keyframe["start_time"]),
+                    "end_time": float(keyframe["end_time"]),
+                    "visual_embedding": json.dumps(vector.tolist()),
+                    "qwen_embedding": "[]",          # filled in Stage 2
+                    "ocr_text": "",
+                    "ocr_confidence": "[]",
+                    "asr_text": "",
+                    "detected_objects": "[]",
+                    "keyframe_path": str(keyframe_path),
+                }
+                for keyframe, keyframe_path, vector in zip(
+                    valid_metadata, keyframe_paths, vectors
                 )
-            records_by_video[video_path] = records
+            ]
+
+            # Save immediately — RAM is freed after this loop iteration
+            parquet_path = parquet_dir / f"{video_path.stem}.parquet"
+            pd.DataFrame(records, columns=PARQUET_COLUMNS).to_parquet(
+                parquet_path, index=False, engine="pyarrow"
+            )
+            written_parquets.append(parquet_path)
             logger.info(
-                f"Prepared {len(records)} SigLIP records for {video_path.name}"
+                f"[SigLIP] {len(records)} records -> {parquet_path}"
             )
     finally:
         service.unload_model()
 
-    return records_by_video
+    return written_parquets
 
 
-def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> None:
-    """Add Qwen3-VL image embeddings using the validated notebook loader."""
+def run_qwen_embedding_stage(
+    parquet_paths: list[Path],
+    args,
+) -> None:
+    """
+    Read each parquet written by Stage 1, embed keyframes with Qwen3-VL,
+    fill the `qwen_embedding` column, and write the parquet back in place.
+
+    RAM usage: one video's DataFrame at a time.
+    """
     from backend.app.services.ai.qwen_embedding import QwenEmbeddingService
 
     service = QwenEmbeddingService(
@@ -212,19 +240,26 @@ def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> 
     )
     service.load_model()
     try:
-        for video_path, records in tqdm(
-            records_by_video.items(),
-            desc="Qwen embeddings",
-        ):
-            paths = [Path(record["keyframe_path"]) for record in records]
-            vectors = _embed_paths(service, paths, args.qwen_batch_size)
-            if len(vectors) != len(records):
+        for parquet_path in tqdm(parquet_paths, desc="Qwen embeddings"):
+            frame = pd.read_parquet(parquet_path, engine="pyarrow")
+            if frame.empty:
+                logger.warning(f"Empty parquet, skipping: {parquet_path}")
+                continue
+
+            keyframe_paths = [Path(p) for p in frame["keyframe_path"]]
+            vectors = _embed_paths(service, keyframe_paths, args.qwen_batch_size)
+            if len(vectors) != len(frame):
                 raise RuntimeError(
-                    f"Qwen returned {len(vectors)} vectors for {len(records)} "
-                    f"keyframes in {video_path.name}"
+                    f"Qwen returned {len(vectors)} vectors for {len(frame)} "
+                    f"rows in {parquet_path.name}"
                 )
-            for record, vector in zip(records, vectors):
-                record["qwen_embedding"] = json.dumps(vector.tolist())
+
+            frame["qwen_embedding"] = [
+                json.dumps(v.tolist()) for v in vectors
+            ]
+            # Overwrite in place with the filled column
+            frame.to_parquet(parquet_path, index=False, engine="pyarrow")
+            logger.info(f"[Qwen] {len(frame)} rows updated -> {parquet_path}")
     finally:
         service.unload_model()
 
@@ -271,20 +306,10 @@ def run_ocr_stage(records_by_video: dict[Path, list[dict]], args) -> None:
         service.unload_model()
 
 
-def write_parquet_files(records_by_video: dict[Path, list[dict]], args) -> None:
-    parquet_dir = Path(
+def _resolve_parquet_dir(args) -> Path:
+    return Path(
         args.parquet_dir if args.parquet_dir else args.output_dir
     ).expanduser().resolve()
-    parquet_dir.mkdir(parents=True, exist_ok=True)
-
-    for video_path, records in records_by_video.items():
-        if not records:
-            logger.warning(f"No records to write for {video_path.name}")
-            continue
-        frame = pd.DataFrame(records, columns=PARQUET_COLUMNS)
-        parquet_path = parquet_dir / f"{video_path.stem}.parquet"
-        frame.to_parquet(parquet_path, index=False, engine="pyarrow")
-        logger.info(f"Saved {len(frame)} records -> {parquet_path}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -312,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keyframe extractor (currently fixed to SigLIP2)",
     )
 
-    parser.add_argument("--hf_cache_dir", default="../data/cache/")
+    parser.add_argument("--hf_cache_dir", default="~/.cache/huggingface")
     parser.add_argument(
         "--cuda_visible_devices",
         default=None,
@@ -342,7 +367,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--ocr_model_dir",
-        required=True,
+        required=False,
+        default=None,
         help=(
             "Exact LoRA adapter directory or a trained-model parent containing "
             "lora_adapter/adapter_config.json"
@@ -379,8 +405,8 @@ def validate_args(args) -> None:
         raise ValueError("diversity_threshold must be in [0, 1]")
     if not 0 <= args.ocr_detector_box_threshold <= 1:
         raise ValueError("ocr_detector_box_threshold must be in [0, 1]")
-    if not Path(args.ocr_model_dir).expanduser().exists():
-        raise FileNotFoundError(f"OCR model directory not found: {args.ocr_model_dir}")
+    # if not Path(args.ocr_model_dir).expanduser().exists():
+    #     raise FileNotFoundError(f"OCR model directory not found: {args.ocr_model_dir}")
 
 
 def main() -> None:
@@ -391,19 +417,24 @@ def main() -> None:
         f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '<unchanged>')}"
     )
 
+    parquet_dir = _resolve_parquet_dir(args)
+
     video_paths = resolve_video_files(args)
     if not video_paths:
         logger.warning("No .mp4 or .avi videos found")
         return
 
-    records_by_video = run_siglip_stage(video_paths, args)
-    if not any(records_by_video.values()):
+    # Stage 1 — SigLIP: extract keyframes + visual embeddings, save 1 parquet per video.
+    # RAM holds only the current video's records at a time.
+    written_parquets = run_siglip_stage(video_paths, args, parquet_dir)
+    if not written_parquets:
         logger.warning("No keyframes were extracted; stopping")
         return
 
-    run_qwen_embedding_stage(records_by_video, args)
-    run_ocr_stage(records_by_video, args)
-    write_parquet_files(records_by_video, args)
+    # Stage 2 — Qwen: load model once, read each parquet from disk,
+    # fill qwen_embedding column, write back. No cross-video RAM accumulation.
+    run_qwen_embedding_stage(written_parquets, args)
+    # run_ocr_stage(written_parquets, args)  # OCR/ASR/object disabled; fields default to ""
 
 
 if __name__ == "__main__":
