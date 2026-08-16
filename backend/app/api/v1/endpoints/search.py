@@ -90,6 +90,34 @@ def build_case_insensitive_filter(field: str, q: str) -> str:
     conditions = [f'{field} like "%{v}%"' for v in variants]
     return "(" + " or ".join(conditions) + ")"
 
+
+def normalize_milvus_hit(hit: dict) -> dict:
+    """Flatten scalar output fields returned under Milvus' entity key."""
+    entity = hit.get("entity")
+    if not isinstance(entity, dict):
+        return hit
+
+    normalized = dict(entity)
+    normalized.update({key: value for key, value in hit.items() if key != "entity"})
+    return normalized
+
+
+def build_frame_result(hit: dict, score: float) -> dict:
+    hit = normalize_milvus_hit(hit)
+    video_path = hit.get("video_source", "")
+    video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
+    shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
+    return {
+        "frame_id": shot_id,
+        "video_id": video_id,
+        "timestamp": float(hit.get("start_time", 0.0)),
+        "image_url": f"/frames/{shot_id}",
+        "score": float(score),
+        "ocr_text": hit.get("ocr_text", ""),
+        "asr_text": hit.get("asr_text", ""),
+        "object_text": hit.get("detect_object", ""),
+    }
+
 async def execute_query(params: QueryParams, limit: int = 100):
     col_name = params.collection_name or milvus_service.collection_name
     
@@ -125,7 +153,9 @@ async def execute_query(params: QueryParams, limit: int = 100):
             output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
         )
         if raw_results and len(raw_results) > 0:
-            modality_results['vector'] = list(raw_results[0])
+            modality_results['vector'] = [
+                normalize_milvus_hit(hit) for hit in raw_results[0]
+            ]
 
     # 2. OCR Match Ranking
     if params.ocr_text and params.ocr_text.strip():
@@ -172,7 +202,14 @@ async def execute_query(params: QueryParams, limit: int = 100):
 
     results = []
     
-    # 5. Apply Reciprocal Rank Fusion (RRF)
+    # Preserve the original cosine scores when vector search is the only modality.
+    if set(modality_results) == {'vector'}:
+        return [
+            build_frame_result(hit, hit.get("distance", 0.0))
+            for hit in modality_results['vector'][:limit]
+        ]
+
+    # 5. Apply Reciprocal Rank Fusion (RRF) only for multi-modal search.
     if modality_results:
         k = 60 # Standard constant for RRF
         rrf_scores = defaultdict(float)
@@ -180,6 +217,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
         
         for mod, hits in modality_results.items():
             for rank, hit in enumerate(hits):
+                hit = normalize_milvus_hit(hit)
                 video_path = hit.get("video_source", "")
                 video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
                 shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
@@ -200,16 +238,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
         for shot_id, score in sorted_shots:
             meta = metadata[shot_id]
             hit = meta["hit"]
-            results.append({
-                "frame_id": shot_id,
-                "video_id": meta["video_id"],
-                "timestamp": meta["timestamp"],
-                "image_url": f"/frames/{shot_id}",
-                "score": score,
-                "ocr_text": hit.get("ocr_text", ""),
-                "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detect_object", "")
-            })
+            results.append(build_frame_result(hit, score))
     else:
         # Fallback if no search modalities were triggered
         raw_results = milvus_service.client.query(
@@ -220,20 +249,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
         )
         if raw_results:
             for hit in raw_results:
-                video_path = hit.get("video_source", "")
-                video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
-                shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
-                
-                results.append({
-                    "frame_id": shot_id,
-                    "video_id": video_id,
-                    "timestamp": float(hit.get("start_time", 0.0)),
-                    "image_url": f"/frames/{shot_id}",
-                    "score": 0.0,
-                    "ocr_text": hit.get("ocr_text", ""),
-                    "asr_text": hit.get("asr_text", ""),
-                    "object_text": hit.get("detect_object", "")
-                })
+                results.append(build_frame_result(hit, 0.0))
                 
     return results
 
@@ -296,21 +312,7 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
     results = []
     if raw_results and len(raw_results) > 0:
         for hit in raw_results[0]:
-            score = float(hit.get("distance", 0.0))
-            video_path = hit.get("video_source", "")
-            video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
-            shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
-            
-            results.append({
-                "frame_id": shot_id,
-                "video_id": video_id,
-                "timestamp": float(hit.get("start_time", 0.0)),
-                "image_url": f"/frames/{shot_id}",
-                "score": score,
-                "ocr_text": hit.get("ocr_text", ""),
-                "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detect_object", "")
-            })
+            results.append(build_frame_result(hit, hit.get("distance", 0.0)))
             
     return results
 
@@ -360,21 +362,7 @@ async def similarity_upload(
     results = []
     if raw_results and len(raw_results) > 0:
         for hit in raw_results[0]:
-            score = float(hit.get("distance", 0.0))
-            video_path = hit.get("video_source", "")
-            video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
-            shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
-            
-            results.append({
-                "frame_id": shot_id,
-                "video_id": video_id,
-                "timestamp": float(hit.get("start_time", 0.0)),
-                "image_url": f"/frames/{shot_id}",
-                "score": score,
-                "ocr_text": hit.get("ocr_text", ""),
-                "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detect_object", "")
-            })
+            results.append(build_frame_result(hit, hit.get("distance", 0.0)))
             
     return results
 
