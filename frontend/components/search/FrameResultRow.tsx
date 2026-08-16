@@ -31,10 +31,8 @@ export default function FrameResultRow({
 
   const handlePlayVideo = async (frame: FrameResult) => {
     try {
-      // Extract frame index from frame_id (e.g., L26_V401_frame_003733)
-      const match = frame.frame_id.match(/_frame_(\d+)/) || frame.frame_id.match(/_(\d+)$/);
-      if (match) {
-        const frameIndex = parseInt(match[1], 10);
+      const frameIndex = frame.frame_idx;
+      if (Number.isFinite(frameIndex)) {
         // We need to import getVideoMetadata from '@/lib/api/video' at the top
         const { getVideoMetadata } = await import('@/lib/api/video');
         const metadata = await getVideoMetadata(frame.video_id);
@@ -58,7 +56,7 @@ export default function FrameResultRow({
     // Navigate to create-csv page with frame data
     const params = new URLSearchParams({
       video_id: frame.video_id,
-      frame_idx: frame.frame_id.split('_').pop() || '0', // Extract frame number from frame_id
+      frame_idx: frame.frame_idx.toString(),
       timestamp: frame.timestamp.toString(),
       dataset: dataset, // Include dataset
     });
@@ -69,7 +67,7 @@ export default function FrameResultRow({
     // Navigate to submit-result page with frame data
     const params = new URLSearchParams({
       video_id: frame.video_id,
-      frame_idx: frame.frame_id.split('_').pop() || '0', // Extract frame number from frame_id
+      frame_idx: frame.frame_idx.toString(),
       timestamp: frame.timestamp.toString(),
       dataset: dataset, // Include dataset
     });

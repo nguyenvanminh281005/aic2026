@@ -1,8 +1,10 @@
 import os
 import argparse
+import json
+from pathlib import Path
 import pandas as pd
+import pyarrow.parquet as pq
 from loguru import logger
-import math
 import numpy as np
 
 # Adjust sys.path to be able to import from backend
@@ -15,17 +17,38 @@ if project_root not in sys.path:
 
 from backend.app.db.milvus_ops import milvus_service
 
+REQUIRED_PARQUET_COLUMNS = {
+    "video_source",
+    "shot_id",
+    "frame_idx",
+    "start_time",
+    "end_time",
+    "visual_embedding",
+    "qwen_embedding",
+    "ocr_text",
+    "asr_text",
+    "detected_objects",
+}
+
+
+def validate_parquet_schema(file_path):
+    columns = set(pq.read_schema(file_path).names)
+    missing_columns = sorted(REQUIRED_PARQUET_COLUMNS - columns)
+    if missing_columns:
+        raise ValueError(
+            f"Parquet {file_path} is missing required columns: "
+            f"{', '.join(missing_columns)}"
+        )
+
 def process_parquet_file(file_path):
     logger.info(f"Processing file: {file_path}")
+    validate_parquet_schema(file_path)
     try:
         df = pd.read_parquet(file_path)
     except Exception as e:
         logger.error(f"Failed to read parquet file {file_path}: {e}")
-        return
+        raise
 
-    # Check for expected columns
-    expected_fields = ["video_source", "shot_id", "siglip_embedding", "qwen_embedding", "ocr_text", "asr_text", "detect_object"]
-    
     # We will build a list of dictionaries to insert
     data_to_insert = []
     
@@ -42,10 +65,9 @@ def process_parquet_file(file_path):
                 # If embedding is missing, provide a dummy zero vector or skip (better to provide zero vector if schema requires)
                 return [0.0] * dim
             if isinstance(val, str):
-                import json
                 try:
                     val = json.loads(val)
-                except:
+                except json.JSONDecodeError:
                     pass
             
             if isinstance(val, (list, np.ndarray)):
@@ -64,6 +86,13 @@ def process_parquet_file(file_path):
         # Pre-fill all fields to prevent Milvus missing field errors
         record["video_source"] = str(sanitize(row.get("video_source"), ""))
         record["shot_id"] = str(sanitize(row.get("shot_id"), ""))
+        if not record["video_source"] or not record["shot_id"]:
+            raise ValueError(
+                f"Row {idx} in {file_path} has an empty video_source or shot_id"
+            )
+        record["frame_idx"] = int(sanitize(row.get("frame_idx"), 0))
+        record["start_time"] = float(sanitize(row.get("start_time"), 0.0))
+        record["end_time"] = float(sanitize(row.get("end_time"), 0.0))
         record["ocr_text"] = str(sanitize(row.get("ocr_text"), "")).lower()
         record["asr_text"] = str(sanitize(row.get("asr_text"), "")).lower()
         
@@ -79,23 +108,46 @@ def process_parquet_file(file_path):
         # But we'll just insert whatever fields are mapped
         data_to_insert.append(record)
     
-    # Insert in batches to avoid huge payloads
+    # shot_id is the primary key, so rerunning this import updates existing rows.
     batch_size = 1000
     for i in range(0, len(data_to_insert), batch_size):
         batch = data_to_insert[i:i+batch_size]
         try:
-            milvus_service.insert_data(batch)
+            milvus_service.upsert_data(batch)
         except Exception as e:
             logger.error(f"Failed to insert batch {i//batch_size} for file {file_path}: {e}")
+            raise
+
+    return len(data_to_insert)
 
 def main():
     parser = argparse.ArgumentParser(description="Import metadata from parquet files into Milvus")
     parser.add_argument("--path_folder", type=str, required=True, help="Path to folder containing parquet files")
+    parser.add_argument(
+        "--recreate_collection",
+        action="store_true",
+        help=(
+            "Drop and recreate the target collection before import. This is "
+            "required once when migrating from the old auto-ID schema."
+        ),
+    )
     args = parser.parse_args()
 
     if not os.path.isdir(args.path_folder):
         logger.error(f"Directory {args.path_folder} does not exist.")
         return
+
+    parquet_files = sorted(
+        str(path)
+        for path in Path(args.path_folder).rglob("*.parquet")
+    )
+    if not parquet_files:
+        raise FileNotFoundError(
+            f"No Parquet files found recursively under {args.path_folder}"
+        )
+    for file_path in parquet_files:
+        validate_parquet_schema(file_path)
+    logger.info(f"Validated {len(parquet_files)} Parquet schemas")
 
     # Connect to Milvus
     logger.info("Connecting to Milvus...")
@@ -107,14 +159,27 @@ def main():
         
     logger.info(f"Target collection: {milvus_service.collection_name}")
     
-    # Ensure collection exists
+    if (
+        args.recreate_collection
+        and milvus_service.client.has_collection(milvus_service.collection_name)
+    ):
+        logger.warning(
+            f"Dropping collection {milvus_service.collection_name} before full import"
+        )
+        milvus_service.client.drop_collection(milvus_service.collection_name)
+
+    # Ensure collection exists and matches the current schema.
     milvus_service.create_collection()
 
-    parquet_files = [os.path.join(args.path_folder, f) for f in os.listdir(args.path_folder) if f.endswith('.parquet')]
     logger.info(f"Found {len(parquet_files)} parquet files in {args.path_folder}")
 
+    total_records = 0
     for file_path in parquet_files:
-        process_parquet_file(file_path)
+        total_records += process_parquet_file(file_path)
+    logger.info(
+        f"Import complete: upserted {total_records} records from "
+        f"{len(parquet_files)} Parquet files"
+    )
 
 if __name__ == "__main__":
     main()

@@ -165,7 +165,7 @@ export default function SearchPage() {
   // Centered Layout - Hiển thị khi chưa có kết quả
   if (showCenteredLayout) {
     return (
-      <main className="h-full bg-gray-50">
+      <main className="h-full overflow-y-auto bg-gray-50">
         <CenteredSearchBox
           query={query}
           ocr={ocr}

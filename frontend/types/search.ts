@@ -18,7 +18,10 @@ export interface VideoResult {
 export interface FrameResult {
   frame_id: string;
   video_id: string;
+  frame_idx: number;
   timestamp: string | number;
+  start_time: number;
+  end_time: number;
   image_url: string;
   score: number;
   ocr_text: string;

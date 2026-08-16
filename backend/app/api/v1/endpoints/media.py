@@ -1,10 +1,24 @@
+import io
 import os
+import threading
+from functools import lru_cache
+
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from PIL import Image
 from backend.app.core.config import settings
 from backend.app.core.path_utils import resolve_video_path
 
 router = APIRouter()
+
+_video_reader_lock = threading.Lock()
+
+
+@lru_cache(maxsize=8)
+def _cached_video_reader(video_path: str):
+    import decord
+
+    return decord.VideoReader(video_path, ctx=decord.cpu(0), num_threads=2)
 
 def range_requests_response(request: Request, file_path: str, media_type: str = "video/mp4"):
     import anyio
@@ -87,6 +101,36 @@ async def get_frame_image(filename: str):
         raise HTTPException(status_code=404, detail="Frame image not found")
         
     return FileResponse(path)
+
+
+@router.get("/video-frame/{video_id}/{frame_idx}")
+def get_video_frame(video_id: str, frame_idx: int):
+    """Decode an exact source-video frame for TRAKE result inspection."""
+    if frame_idx < 0:
+        raise HTTPException(status_code=400, detail="frame_idx must be non-negative")
+
+    video_path = resolve_video_path(f"{video_id}.mp4")
+    if not video_path or not os.path.isfile(video_path):
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    try:
+        with _video_reader_lock:
+            reader = _cached_video_reader(video_path)
+            if frame_idx >= len(reader):
+                raise HTTPException(status_code=404, detail="Frame is outside the video")
+            frame = reader[frame_idx].asnumpy()
+        image = Image.fromarray(frame).convert("RGB")
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=90)
+        return Response(
+            content=buffer.getvalue(),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not decode frame: {exc}") from exc
 
 @router.get("/videos/{filename}")
 async def get_video_file(filename: str, request: Request):

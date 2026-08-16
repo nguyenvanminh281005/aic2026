@@ -14,12 +14,23 @@ const nextConfig: NextConfig = {
         protocol: 'http',
         hostname: 'localhost',
         port: '8000',
+        pathname: '/video-frame/**',
+      },
+      {
+        protocol: 'http',
+        hostname: 'localhost',
+        port: '8000',
         pathname: '/map-keyframes/**',
       },
       {
         protocol: 'https',
         hostname: 'be-aic.nvming.id.vn',
         pathname: '/frames/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'be-aic.nvming.id.vn',
+        pathname: '/video-frame/**',
       },
       {
         protocol: 'https',

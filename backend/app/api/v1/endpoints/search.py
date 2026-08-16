@@ -4,6 +4,7 @@ from typing import Optional, List
 import os
 import io
 import glob
+import re
 from PIL import Image
 import requests
 import numpy as np
@@ -55,7 +56,6 @@ def load_image_from_url_or_path(img_url: str) -> Image.Image:
         filename += ".jpg"
         
     # Attempt to extract subfolder (e.g., L01_V001 from L01_V001_frame_0001 or L01_V001_shot_0001)
-    import re
     match = re.match(r"(L\d+_V\d+)", filename)
     video_name = match.group(1) if match else ""
     
@@ -107,10 +107,17 @@ def build_frame_result(hit: dict, score: float) -> dict:
     video_path = hit.get("video_source", "")
     video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
     shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
+    frame_idx = hit.get("frame_idx")
+    if frame_idx is None:
+        match = re.search(r"_frame_(\d+)$", shot_id)
+        frame_idx = int(match.group(1)) if match else 0
     return {
         "frame_id": shot_id,
         "video_id": video_id,
+        "frame_idx": int(frame_idx),
         "timestamp": float(hit.get("start_time", 0.0)),
+        "start_time": float(hit.get("start_time", 0.0)),
+        "end_time": float(hit.get("end_time", 0.0)),
         "image_url": f"/frames/{shot_id}",
         "score": float(score),
         "ocr_text": hit.get("ocr_text", ""),
@@ -150,7 +157,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
             anns_field=anns_field,
             search_params=search_params,
             limit=pool_size,
-            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+            output_fields=milvus_service.OUTPUT_FIELDS
         )
         if raw_results and len(raw_results) > 0:
             modality_results['vector'] = [
@@ -165,7 +172,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
             collection_name=col_name,
             filter=ocr_filter,
             limit=pool_size,
-            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+            output_fields=milvus_service.OUTPUT_FIELDS
         )
         if ocr_hits:
             # Sort by text similarity locally
@@ -180,7 +187,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
             collection_name=col_name,
             filter=asr_filter,
             limit=pool_size,
-            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+            output_fields=milvus_service.OUTPUT_FIELDS
         )
         if asr_hits:
             asr_hits.sort(key=lambda x: calculate_similarity(asr_q, x.get("asr_text", "")), reverse=True)
@@ -194,7 +201,7 @@ async def execute_query(params: QueryParams, limit: int = 100):
             collection_name=col_name,
             filter=obj_filter,
             limit=pool_size,
-            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+            output_fields=milvus_service.OUTPUT_FIELDS
         )
         if obj_hits:
             obj_hits.sort(key=lambda x: calculate_similarity(obj_q, x.get("detect_object", "")), reverse=True)
@@ -243,9 +250,9 @@ async def execute_query(params: QueryParams, limit: int = 100):
         # Fallback if no search modalities were triggered
         raw_results = milvus_service.client.query(
             collection_name=col_name,
-            filter='id > 0',
+            filter='shot_id != ""',
             limit=limit,
-            output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+            output_fields=milvus_service.OUTPUT_FIELDS
         )
         if raw_results:
             for hit in raw_results:
@@ -306,7 +313,7 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
         anns_field=anns_field,
         search_params=search_params,
         limit=top_k,
-        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        output_fields=milvus_service.OUTPUT_FIELDS
     )
     
     results = []
@@ -356,7 +363,7 @@ async def similarity_upload(
         anns_field=anns_field,
         search_params=search_params,
         limit=top_k,
-        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        output_fields=milvus_service.OUTPUT_FIELDS
     )
     
     results = []
@@ -424,27 +431,17 @@ async def get_video_frames(video_id: str):
         collection_name=col_name,
         filter=f'video_source like "%{video_id}%"',
         limit=1000,
-        output_fields=["video_source", "shot_id", "ocr_text", "asr_text", "detect_object"]
+        output_fields=milvus_service.OUTPUT_FIELDS
     )
     
     results = []
     if raw_results:
-        raw_results = sorted(raw_results, key=lambda x: x.get("shot_id", ""))
+        raw_results = sorted(
+            raw_results,
+            key=lambda x: (x.get("frame_idx", 0), x.get("shot_id", "")),
+        )
         for hit in raw_results:
-            video_path = hit.get("video_source", "")
-            vid_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
-            shot_id = hit.get("shot_id") or f"{vid_id}_shot_{hit.get('id')}"
-            
-            results.append({
-                "frame_id": shot_id,
-                "video_id": vid_id,
-                "timestamp": float(hit.get("start_time", 0.0)),
-                "image_url": f"/frames/{shot_id}",
-                "score": 1.0,
-                "ocr_text": hit.get("ocr_text", ""),
-                "asr_text": hit.get("asr_text", ""),
-                "object_text": hit.get("detect_object", "")
-            })
+            results.append(build_frame_result(hit, 1.0))
     return results
 
 @router.post("/submit-relevant")

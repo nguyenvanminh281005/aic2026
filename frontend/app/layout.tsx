@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Goldenball",
+  title: "goldenball",
   description: "Search and retrieve video content using text, images, and advanced filters",
 };
 

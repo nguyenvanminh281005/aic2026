@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+
+frontend/.next/
+frontend/node_modules/
+
+debug_log/
+backend/transnetv2/

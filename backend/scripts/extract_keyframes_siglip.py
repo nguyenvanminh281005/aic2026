@@ -156,7 +156,11 @@ def detect_shots_pyscenedetect(video_path: str, threshold: float, skip_frames: i
     """
     from scenedetect import detect, ContentDetector, open_video
 
-    scenes = detect(video_path, ContentDetector(threshold=threshold))
+    scenes = detect(
+        video_path,
+        ContentDetector(threshold=threshold),
+        start_in_scene=True,
+    )
 
     # Get FPS separately (open_video is lightweight — just reads header)
     _v  = open_video(video_path)

@@ -38,7 +38,7 @@ export default function CenteredSearchBox({
   onManualSearch,
 }: CenteredSearchBoxProps) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-purple-50 px-4 animate-fadeIn">
+    <div className="flex min-h-full items-start justify-center bg-gradient-to-br from-blue-50 via-white to-purple-50 px-4 py-8 animate-fadeIn xl:items-center">
       <div className="w-full max-w-4xl">
         {/* Header với Icon */}
         <div className="text-center mb-8 animate-slideDown">
