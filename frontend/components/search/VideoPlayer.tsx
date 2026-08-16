@@ -111,6 +111,18 @@ export default function VideoPlayer({
     };
   }, [onTimeUpdate, videoId]);
 
+  // Clean up video connection on unmount to prevent browser connection exhaustion
+  useEffect(() => {
+    return () => {
+      const video = videoRef.current;
+      if (video) {
+        // Clear src and force load to instantly abort any ongoing network requests
+        video.removeAttribute('src');
+        video.load();
+      }
+    };
+  }, []);
+
   const handleVideoKeyDown = (e: React.KeyboardEvent<HTMLVideoElement>) => {
     const video = videoRef.current;
     if (!video) return;

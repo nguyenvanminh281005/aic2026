@@ -29,7 +29,27 @@ export default function FrameResultRow({
 
   const topFrame = frames[0];
 
-  const handlePlayVideo = (frame: FrameResult) => {
+  const handlePlayVideo = async (frame: FrameResult) => {
+    try {
+      // Extract frame index from frame_id (e.g., L26_V401_frame_003733)
+      const match = frame.frame_id.match(/_frame_(\d+)/) || frame.frame_id.match(/_(\d+)$/);
+      if (match) {
+        const frameIndex = parseInt(match[1], 10);
+        // We need to import getVideoMetadata from '@/lib/api/video' at the top
+        const { getVideoMetadata } = await import('@/lib/api/video');
+        const metadata = await getVideoMetadata(frame.video_id);
+        if (metadata && metadata.fps && metadata.fps > 0) {
+          const newTimestamp = frameIndex / metadata.fps;
+          setVideoFrame({ ...frame, timestamp: newTimestamp });
+          setIsVideoModalOpen(true);
+          return;
+        }
+      }
+    } catch (error) {
+      console.error("Failed to get video metadata for accurate seeking:", error);
+    }
+    
+    // Fallback if parsing or metadata fetch fails
     setVideoFrame(frame);
     setIsVideoModalOpen(true);
   };

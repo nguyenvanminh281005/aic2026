@@ -34,6 +34,79 @@ print('OUTPUT_ROOT =', OUTPUT_ROOT)
 print('QWEN_IMAGE_MAX_SIDE =', QWEN_IMAGE_MAX_SIDE)
 
 
+import gc
+import json
+
+import faiss
+import numpy as np
+from PIL import Image, ImageOps
+from tqdm import tqdm
+
+
+def load_rgb_image(path: Path, max_side: int | None = None) -> Image.Image:
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image).convert('RGB')
+        if max_side is not None and max(image.size) > max_side:
+            image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        return image.copy()
+
+
+def l2_normalize(vectors: np.ndarray) -> np.ndarray:
+    vectors = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors / np.clip(norms, 1e-12, None)
+
+
+def make_faiss_cosine_index(vectors: np.ndarray) -> faiss.IndexFlatIP:
+    vectors = np.ascontiguousarray(l2_normalize(vectors), dtype=np.float32)
+    index = faiss.IndexFlatIP(vectors.shape[1])
+    index.add(vectors)
+    return index
+
+
+def save_vector_store(name: str, index, vectors: np.ndarray) -> None:
+    faiss.write_index(index, str(OUTPUT_ROOT / f'{name}.faiss'))
+    np.save(OUTPUT_ROOT / f'{name}_embeddings.npy', vectors.astype(np.float32))
+    with (OUTPUT_ROOT / 'metadata.json').open('w', encoding='utf-8') as handle:
+        json.dump(metadata, handle, ensure_ascii=False, indent=2)
+
+
+def move_batch_to_device(batch: dict, device: str, float_dtype: torch.dtype) -> dict:
+    moved = {}
+    for key, value in batch.items():
+        if torch.is_tensor(value):
+            if value.is_floating_point():
+                value = value.to(device=device, dtype=float_dtype)
+            else:
+                value = value.to(device=device)
+        moved[key] = value
+    return moved
+
+
+def extract_pooled_features(output, source: str) -> torch.Tensor:
+    # Transformers v4 returned a Tensor; v5 returns BaseModelOutputWithPooling.
+    if torch.is_tensor(output):
+        features = output
+    else:
+        features = getattr(output, 'pooler_output', None)
+    if not torch.is_tensor(features):
+        raise TypeError(
+            f'{source} did not return pooled Tensor features; got {type(output).__name__}.'
+        )
+    if features.ndim != 2:
+        raise ValueError(f'{source} returned shape {tuple(features.shape)}; expected [batch, dim].')
+    return features
+
+
+def release_gpu() -> None:
+    gc.collect()
+    torch.cuda.empty_cache()
+
+
+print('Helpers ready.')
+
+
+
 from sentence_transformers import SentenceTransformer
 
 print('Loading', QWEN_MODEL_NAME, 'on', DEVICE)

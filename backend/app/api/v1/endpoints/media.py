@@ -7,16 +7,24 @@ from backend.app.core.path_utils import resolve_video_path
 router = APIRouter()
 
 def range_requests_response(request: Request, file_path: str, media_type: str = "video/mp4"):
+    import anyio
     file_size = os.path.getsize(file_path)
     range_header = request.headers.get("range")
     
     if not range_header:
-        # Stream the full file in chunks for fast loading
-        def file_iterator():
-            with open(file_path, "rb") as f:
-                while chunk := f.read(1024 * 1024):
+        # Stream the full file in chunks asynchronously
+        async def file_iterator():
+            async with await anyio.open_file(file_path, "rb") as f:
+                while True:
+                    chunk = await f.read(1024 * 1024)
+                    if not chunk:
+                        break
                     yield chunk
-        return StreamingResponse(file_iterator(), media_type=media_type)
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+        }
+        return StreamingResponse(file_iterator(), headers=headers, media_type=media_type)
         
     try:
         range_str = range_header.replace("bytes=", "")
@@ -29,18 +37,24 @@ def range_requests_response(request: Request, file_path: str, media_type: str = 
     start = max(0, start)
     end = min(file_size - 1, end)
     
+    # Limit the chunk size to prevent hanging connections and blocking the browser
+    # Send a maximum of 5 MB per request. The browser will automatically request the next chunk.
+    MAX_CHUNK_SIZE = 5 * 1024 * 1024 # 5 MB
+    if (end - start + 1) > MAX_CHUNK_SIZE:
+        end = start + MAX_CHUNK_SIZE - 1
+    
     if start > end:
         raise HTTPException(status_code=416, detail="Requested range not satisfiable")
         
     chunk_size = end - start + 1
     
-    def chunk_generator():
-        with open(file_path, "rb") as f:
-            f.seek(start)
+    async def chunk_generator():
+        async with await anyio.open_file(file_path, "rb") as f:
+            await f.seek(start)
             bytes_left = chunk_size
             while bytes_left > 0:
                 to_read = min(1024 * 1024, bytes_left)
-                data = f.read(to_read)
+                data = await f.read(to_read)
                 if not data:
                     break
                 yield data
