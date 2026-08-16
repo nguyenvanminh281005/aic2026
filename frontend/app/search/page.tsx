@@ -85,11 +85,7 @@ export default function SearchPage() {
         const response = await queryFrames({
           text: searchQuery.trim(),
           language: 'vi', // Default language, có thể thêm selector
-<<<<<<< Updated upstream
           model: 'qwen', // Default model, có thể thêm selector
-=======
-          model: searchModel, // Default model, có thể thêm selector
->>>>>>> Stashed changes
           searchMethod: 'similarity', // Default method
           ocrText: searchOcr.trim(),
           asrText: searchAsr.trim(),
