@@ -6,12 +6,13 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 from PIL import Image
 
-if importlib.util.find_spec("loguru") is None:
+if "loguru" not in sys.modules and importlib.util.find_spec("loguru") is None:
     logger = types.SimpleNamespace(
         info=lambda *args, **kwargs: None,
         warning=lambda *args, **kwargs: None,
@@ -387,6 +388,36 @@ class PrepareDataTests(unittest.TestCase):
         self.assertEqual(indices, [1, 3])
         self.assertEqual(reader.calls, [[1, 3]])
         self.assertEqual([image.getpixel((0, 0))[0] for image in images], [1, 3])
+
+    def test_pyscenedetect_keeps_a_video_with_no_detected_cuts(self):
+        calls = []
+
+        class FakeTimecode:
+            def __init__(self, frame_num):
+                self.frame_num = frame_num
+
+        class FakeContentDetector:
+            def __init__(self, threshold):
+                self.threshold = threshold
+
+        def fake_detect(video_path, detector, start_in_scene=False):
+            calls.append((video_path, detector.threshold, start_in_scene))
+            return [(FakeTimecode(0), FakeTimecode(100))]
+
+        fake_module = types.SimpleNamespace(
+            detect=fake_detect,
+            ContentDetector=FakeContentDetector,
+            open_video=lambda _path: SimpleNamespace(frame_rate=25.0),
+        )
+        with patch.dict(sys.modules, {"scenedetect": fake_module}):
+            shots, fps = extract_keyframes_siglip.detect_shots_pyscenedetect(
+                "continuous.mp4",
+                threshold=24.0,
+            )
+
+        self.assertEqual(calls, [("continuous.mp4", 24.0, True)])
+        self.assertEqual(shots, [(0, 99)])
+        self.assertEqual(fps, 25.0)
 
     def test_prepare_data_does_not_load_asr(self):
         source = Path(prepare_data.__file__).read_text(encoding="utf-8")

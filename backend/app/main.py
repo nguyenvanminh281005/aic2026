@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from backend.app.api.v1.endpoints import search, ingest, media
+from loguru import logger
+from backend.app.api.v1.endpoints import search, ingest, media, trake
 from backend.app.core.config import settings
 from backend.app.services.ai.siglip import siglip_service
 from backend.app.services.ai.qwen_embedding import qwen_embedding_service
@@ -18,7 +19,7 @@ async def lifespan(app: FastAPI):
         milvus_service.connect()
         milvus_service.create_collection() # Ensure collection exists
     except Exception as e:
-        pass # Logged inside service, don't crash app if DB is offline temporarily
+        logger.error(f"Milvus initialization failed: {e}")
         
     yield
     # Clean up if necessary
@@ -43,6 +44,7 @@ async def root():
     return {"message": "Welcome to Video Retrieval API"}
 
 app.include_router(search.router, tags=["search"])
+app.include_router(trake.router, prefix="/api/v1/trake", tags=["trake"])
 app.include_router(ingest.router, prefix="/api/v1/ingest", tags=["ingest"])
 app.include_router(media.router, tags=["media"])
 

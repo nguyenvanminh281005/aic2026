@@ -18,6 +18,9 @@ class FakeMilvusClient:
             "entity": {
                 "video_source": "L30_V015.mp4",
                 "shot_id": "L30_V015_frame_006558",
+                "frame_idx": 6558,
+                "start_time": 218.6,
+                "end_time": 220.1,
                 "ocr_text": "Tac gia: Ngoc Phuong",
                 "asr_text": "",
                 "detect_object": "[]",
@@ -65,6 +68,9 @@ class SearchResultTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["frame_id"], "L30_V015_frame_006558")
         self.assertEqual(results[0]["video_id"], "L30_V015")
+        self.assertEqual(results[0]["frame_idx"], 6558)
+        self.assertAlmostEqual(results[0]["timestamp"], 218.6)
+        self.assertAlmostEqual(results[0]["end_time"], 220.1)
         self.assertAlmostEqual(results[0]["score"], 0.875)
         self.assertEqual(results[0]["ocr_text"], "Tac gia: Ngoc Phuong")
 
