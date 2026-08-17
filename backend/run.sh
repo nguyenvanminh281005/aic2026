@@ -5,4 +5,4 @@ python scripts/prepare_data.py \
         --output_dir ../data_aic/keyframes_siglip \
         --keyframe_mode fixed_interval \
         --keyframe_interval 1.25 \
-        --parquet_dir ../data_aic/parquet_files \
+        --parquet_dir ../data_aic/parquet_v2 \
