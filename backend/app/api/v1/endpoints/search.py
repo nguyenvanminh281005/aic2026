@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 import os
 import io
+import json
 import glob
 import re
 from PIL import Image
@@ -18,6 +19,38 @@ from backend.app.core.config import settings
 from backend.app.core.path_utils import resolve_video_path
 
 router = APIRouter()
+
+# ---------------------------------------------------------------------------
+# Video metadata cache – loaded lazily from scan_video_metadata.json
+# ---------------------------------------------------------------------------
+_VIDEO_METADATA_CACHE: Dict[str, Any] = {}
+_METADATA_LOADED = False
+
+_METADATA_JSON_CANDIDATES = [
+    os.path.join(settings.DATA_DIR, "video_metadata.json"),
+    "/mnt/data/KHTN2023/AIC2026/data_aic/video_metadata.json",
+    "./data_aic/video_metadata.json",
+]
+
+def _load_metadata_cache() -> Dict[str, Any]:
+    """Load video metadata from the pre-scanned JSON file (once)."""
+    global _VIDEO_METADATA_CACHE, _METADATA_LOADED
+    if _METADATA_LOADED:
+        return _VIDEO_METADATA_CACHE
+    for candidate in _METADATA_JSON_CANDIDATES:
+        if os.path.exists(candidate):
+            try:
+                with open(candidate, "r") as f:
+                    _VIDEO_METADATA_CACHE = json.load(f)
+                _METADATA_LOADED = True
+                print(f"[metadata-cache] Loaded {len(_VIDEO_METADATA_CACHE)} entries from {candidate}")
+                return _VIDEO_METADATA_CACHE
+            except Exception as e:
+                print(f"[metadata-cache] Failed to load {candidate}: {e}")
+    _METADATA_LOADED = True  # Don't retry on every request even if file is missing
+    return _VIDEO_METADATA_CACHE
+
+
 
 class QueryParams(BaseModel):
     text: str
@@ -377,7 +410,7 @@ async def similarity_upload(
 async def get_videos():
     root_dir = settings.VIDEO_DIR
     if not os.path.exists(root_dir) or len(glob.glob(os.path.join(root_dir, "*"))) == 0:
-        root_dir = "/mnt/data/KHTN2023/AIC2026/data_aic"
+        root_dir = "./data_aic"
     
     video_files = glob.glob(os.path.join(root_dir, "**", "*.mp4"), recursive=True) + \
                   glob.glob(os.path.join(root_dir, "**", "*.avi"), recursive=True)
@@ -387,38 +420,71 @@ async def get_videos():
 
 @router.get("/video-metadata/{video_name}")
 async def get_video_metadata(video_name: str):
-    import cv2
+    """
+    Return video metadata (fps, duration, width, height, frame_count).
+    Uses pre-scanned JSON cache for instant responses.
+    Falls back to live decord scan if not cached yet.
+    """
+    # 1. Try in-memory cache (loaded from scan_video_metadata.json)
+    cache = _load_metadata_cache()
+    if video_name in cache and cache[video_name].get("success"):
+        entry = cache[video_name]
+        return {
+            "fps": entry["fps"],
+            "duration": entry["duration"],
+            "width": entry["width"],
+            "height": entry["height"],
+            "frame_count": entry["frame_count"],
+            "file_size_mb": entry.get("file_size_mb"),
+            "codec": "h264",
+            "success": True,
+        }
+
+    # 2. Live fallback – resolve path and scan with decord
     video_path = resolve_video_path(video_name)
     if not video_path or not os.path.exists(video_path):
         raise HTTPException(status_code=404, detail="Video not found")
-        
-    import decord
-    vr = decord.VideoReader(video_path)
-    fps = vr.get_avg_fps()
-    frame_count = len(vr)
-    # Getting width and height from the first frame or metadata might require inspecting the shape
-    # decord returns frames of shape (H, W, C)
-    if frame_count > 0:
-        first_frame = vr[0]
-        height, width, _ = first_frame.shape
-    else:
-        width, height = 1920, 1080
-    
-    duration = frame_count / fps if fps else 0.0
-    
-    return {
-        "fps": fps,
-        "duration": duration,
-        "width": width,
-        "height": height,
-        "frame_count": frame_count,
-        "codec": "h264",
-        "success": True
-    }
 
-@router.get("/video-summary/{video_id}")
-async def get_video_summary(video_id: str):
-    return await get_video_metadata(video_id)
+    try:
+        import decord
+        vr = decord.VideoReader(video_path, num_threads=1)
+        fps = float(vr.get_avg_fps())
+        frame_count = len(vr)
+        duration = frame_count / fps if fps else 0.0
+        if frame_count > 0:
+            first_frame = vr[0].asnumpy()
+            height, width = first_frame.shape[:2]
+        else:
+            width, height = 1920, 1080
+
+        result = {
+            "fps": round(fps, 4),
+            "duration": round(duration, 4),
+            "width": width,
+            "height": height,
+            "frame_count": frame_count,
+            "file_size_mb": round(os.path.getsize(video_path) / (1024 * 1024), 2),
+            "codec": "h264",
+            "success": True,
+        }
+
+        # Store back into cache so subsequent requests are instant
+        cache[video_name] = {**result, "path": video_path}
+        return result
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read video metadata: {e}")
+
+
+@router.get("/video-metadata-reload")
+async def reload_video_metadata():
+    """Force reload the metadata cache from disk (call after running scan_video_metadata.py)."""
+    global _METADATA_LOADED
+    _METADATA_LOADED = False
+    cache = _load_metadata_cache()
+    return {"loaded": len(cache), "success": True}
+
+
 
 @router.get("/video-frames/{video_id}")
 async def get_video_frames(video_id: str):

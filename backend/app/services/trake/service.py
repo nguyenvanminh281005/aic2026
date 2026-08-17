@@ -119,7 +119,7 @@ class TrakeService:
                 "params": {"ef": max(256, frames_per_event)},
             },
             limit=frames_per_event,
-            output_fields=["video_source", "shot_id", "frame_idx", "start_time"],
+            output_fields=["video_source", "shot_id"],
         )
 
         source_scores: dict[str, list[float | None]] = {}
@@ -156,9 +156,6 @@ class TrakeService:
             output_fields=[
                 "video_source",
                 "shot_id",
-                "frame_idx",
-                "start_time",
-                "end_time",
                 "qwen_embedding",
             ],
         )
@@ -169,7 +166,12 @@ class TrakeService:
         for raw_row in rows:
             row = normalize_milvus_hit(raw_row)
             try:
-                frame_id = int(row["frame_idx"])
+                # Parse frame_idx from shot_id: e.g. "L28_V012_frame_022114" -> 22114
+                shot_id = str(row.get("shot_id", ""))
+                if "_frame_" in shot_id:
+                    frame_id = int(shot_id.split("_frame_")[-1])
+                else:
+                    continue
                 embedding = np.asarray(row["qwen_embedding"], dtype=np.float32)
             except (KeyError, TypeError, ValueError):
                 continue
@@ -181,21 +183,36 @@ class TrakeService:
             return None
 
         ordered = [valid[frame_id] for frame_id in sorted(valid)]
-        frame_ids = np.asarray([int(row["frame_idx"]) for row in ordered], dtype=np.int64)
-        start_times = np.asarray(
-            [float(row.get("start_time", np.nan)) for row in ordered],
-            dtype=np.float64,
-        )
-        end_times = np.asarray(
-            [float(row.get("end_time", np.nan)) for row in ordered],
-            dtype=np.float64,
-        )
+        frame_ids = np.asarray([
+            int(str(row.get("shot_id", "")).split("_frame_")[-1])
+            for row in ordered
+        ], dtype=np.int64)
 
-        positions = start_times.copy()
-        if not np.all(np.isfinite(positions)) or np.any(np.diff(positions) < 0):
-            # AIC videos are normally 25-30 FPS. This fallback is used only for
-            # legacy rows whose temporal metadata is missing or malformed.
-            positions = frame_ids.astype(np.float64) / 25.0
+        # Read actual FPS from video file metadata so positions are accurate.
+        fps = 25.0  # safe fallback
+        video_path = self._resolve_video(
+            VideoTimeline(
+                video_id=_video_id(video_source),
+                video_source=video_source,
+                frame_ids=frame_ids,
+                positions=frame_ids.astype(np.float64),
+                embeddings=np.empty((0,)),
+                start_times=frame_ids.astype(np.float64),
+                end_times=frame_ids.astype(np.float64),
+            )
+        )
+        if video_path:
+            try:
+                import decord
+                vr = decord.VideoReader(video_path, ctx=decord.cpu(0), num_threads=1)
+                fps = float(vr.get_avg_fps())
+                logger.debug(f"FPS for {video_source}: {fps}")
+            except Exception as exc:
+                logger.warning(f"Could not read FPS for {video_source}, using 25.0: {exc}")
+        else:
+            logger.warning(f"Video file not found for {video_source}, using 25.0 FPS")
+
+        positions = frame_ids.astype(np.float64) / fps
 
         embeddings = _l2_normalize(
             np.stack(
@@ -208,8 +225,8 @@ class TrakeService:
             frame_ids=frame_ids,
             positions=positions,
             embeddings=embeddings,
-            start_times=start_times,
-            end_times=end_times,
+            start_times=positions,
+            end_times=positions,
         )
 
     def _rank_videos(

@@ -287,6 +287,101 @@ def run_siglip_stage(video_paths: list[Path], args) -> dict[Path, list[dict]]:
     return records_by_video
 
 
+def run_fixed_interval_stage(
+    video_paths: list[Path], args
+) -> dict[Path, list[dict]]:
+    """Extract keyframes at a fixed time interval (no SigLIP shot detection).
+
+    Phase 1 is replaced by a simple time-based sampler that cuts one frame
+    every ``args.keyframe_interval`` seconds.  Phase 2 (diversity filtering) is
+    skipped entirely.  The extracted frames are then embedded by SigLIP exactly
+    like in :func:`run_siglip_stage` so the rest of the pipeline is unchanged.
+    """
+    if not video_paths:
+        return {}
+
+    from backend.app.services.ai.siglip import SigLIPService
+    from backend.scripts.extract_keyframes_siglip import (
+        extract_keyframes_fixed_interval,
+    )
+
+    service = SigLIPService(
+        model_name=args.siglip_model,
+        device=args.embedding_device,
+        batch_size=args.siglip_batch_size,
+    )
+    output_dir = Path(args.output_dir).expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    records_by_video: dict[Path, list[dict]] = {}
+
+    service.load_model()
+    try:
+        for video_path in tqdm(video_paths, desc="Fixed-interval keyframes"):
+            metadata = (
+                []
+                if args.overwrite
+                else _reusable_keyframe_metadata(video_path, output_dir)
+            )
+            if metadata:
+                logger.info(
+                    f"Reusing {len(metadata)} existing keyframes for "
+                    f"{video_path.name}"
+                )
+            else:
+                metadata = extract_keyframes_fixed_interval(
+                    str(video_path),
+                    str(output_dir),
+                    interval=args.keyframe_interval,
+                    save_json=True,
+                )
+
+            valid_metadata = []
+            keyframe_paths = []
+            for keyframe in metadata:
+                path = Path(keyframe["keyframe_path"]).expanduser().resolve()
+                if not path.is_file():
+                    logger.warning(f"Missing keyframe, skipped: {path}")
+                    continue
+                valid_metadata.append(keyframe)
+                keyframe_paths.append(path)
+
+            vectors = _embed_paths(service, keyframe_paths, args.siglip_batch_size)
+            if len(vectors) != len(valid_metadata):
+                raise RuntimeError(
+                    f"SigLIP returned {len(vectors)} vectors for "
+                    f"{len(valid_metadata)} keyframes in {video_path.name}"
+                )
+
+            records = []
+            for keyframe, keyframe_path, vector in zip(
+                valid_metadata, keyframe_paths, vectors
+            ):
+                records.append(
+                    {
+                        "video_source": video_path.name,
+                        "shot_id": keyframe["shot_id"],
+                        "frame_idx": int(keyframe["best_frame"]),
+                        "start_time": float(keyframe["start_time"]),
+                        "end_time": float(keyframe["end_time"]),
+                        "visual_embedding": json.dumps(vector.tolist()),
+                        "qwen_embedding": "[]",
+                        "ocr_text": "",
+                        "ocr_confidence": "[]",
+                        "asr_text": "",
+                        "detected_objects": "[]",
+                        "keyframe_path": str(keyframe_path),
+                    }
+                )
+            records_by_video[video_path] = records
+            logger.info(
+                f"Prepared {len(records)} fixed-interval records for {video_path.name}"
+            )
+    finally:
+        service.unload_model()
+
+    return records_by_video
+
+
 def run_qwen_embedding_stage(records_by_video: dict[Path, list[dict]], args) -> None:
     """Add Qwen3-VL image embeddings using the validated notebook loader."""
     if not records_by_video:
@@ -452,10 +547,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reprocess videos even when a completed Parquet already exists",
     )
     parser.add_argument(
-        "--extractor",
-        default="siglip2",
-        choices=("siglip2",),
-        help="Keyframe extractor (currently fixed to SigLIP2)",
+        "--keyframe_mode",
+        default="siglip",
+        choices=("siglip", "fixed_interval"),
+        help=(
+            "How to detect keyframes at Phase 1.\n"
+            "  siglip         – PySceneDetect shot cuts → SigLIP diversity "
+            "filter (default).\n"
+            "  fixed_interval – Cut one frame every --keyframe_interval seconds, "
+            "skipping shot detection and diversity filtering entirely."
+        ),
+    )
+    parser.add_argument(
+        "--keyframe_interval",
+        type=float,
+        default=1.25,
+        help=(
+            "Seconds between keyframes when --keyframe_mode=fixed_interval "
+            "(default: 1.25). Has no effect in siglip mode."
+        ),
     )
 
     parser.add_argument("--hf_cache_dir", default="../data/cache/")
@@ -563,6 +673,9 @@ def validate_args(args) -> None:
         raise ValueError("ocr_overlay_min_iou must be in [0, 1]")
     if args.sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
+    if args.keyframe_interval <= 0:
+        raise ValueError("keyframe_interval must be positive")
+
     if not 0 <= args.diversity_threshold <= 1:
         raise ValueError("diversity_threshold must be in [0, 1]")
     if not 0 <= args.ocr_detector_box_threshold <= 1:
@@ -586,6 +699,15 @@ def main() -> None:
     logger.info(
         f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '<unchanged>')}"
     )
+    logger.info(f"Keyframe mode: {args.keyframe_mode}")
+    if args.keyframe_mode == "fixed_interval":
+        logger.info(f"  interval={args.keyframe_interval}s")
+    else:
+        logger.info(
+            f"  scene_threshold={args.scene_threshold}  "
+            f"sample_rate={args.sample_rate}  "
+            f"diversity_threshold={args.diversity_threshold}"
+        )
     logger.info(
         f"OCR mode={args.ocr_mode}; batch={args.ocr_batch_size}; "
         f"image_max_side={args.ocr_image_max_side}; "
@@ -610,7 +732,10 @@ def main() -> None:
         logger.info(f"All {len(video_paths)} videos are already complete")
         return
 
-    records_by_video = run_siglip_stage(pending_videos, args)
+    if args.keyframe_mode == "fixed_interval":
+        records_by_video = run_fixed_interval_stage(pending_videos, args)
+    else:
+        records_by_video = run_siglip_stage(pending_videos, args)
 
     # Empty videos are valid completed jobs and should also be skipped on resume.
     for video_path in list(records_by_video):

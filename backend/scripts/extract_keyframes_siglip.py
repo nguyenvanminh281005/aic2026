@@ -423,6 +423,106 @@ def extract_keyframes_from_video(
 
 
 # ---------------------------------------------------------------------------
+# Fixed-interval keyframe extraction (no SigLIP shot detection at Phase 1)
+# ---------------------------------------------------------------------------
+
+def extract_keyframes_fixed_interval(
+    video_path: str,
+    output_dir: str,
+    interval: float = 1.25,
+    save_json: bool = True,
+) -> list[dict]:
+    """
+    Extract one keyframe every `interval` seconds from a video, completely
+    bypassing PySceneDetect / SigLIP-based shot detection.
+
+    Each sampled frame is saved as a JPEG and recorded in the metadata list
+    with the same schema used by extract_keyframes_from_video so that the
+    rest of the pipeline (Qwen embedding, OCR, …) is unaffected.
+
+    Args:
+        video_path:  Path to the input video.
+        output_dir:  Root directory for saved images and JSON.
+        interval:    Time between consecutive keyframes in seconds (default 1.25).
+        save_json:   Write per-video JSON metadata file when True.
+
+    Returns:
+        List of metadata dicts (same schema as extract_keyframes_from_video).
+    """
+    if interval <= 0:
+        raise ValueError(f"interval must be positive, got {interval}")
+
+    video_name  = os.path.basename(video_path)
+    name_no_ext = os.path.splitext(video_name)[0]
+    skip_duration = get_skip_duration(video_name)
+
+    logger.info(
+        f"Fixed-interval extraction: {video_name}  "
+        f"(intro skip: {skip_duration}s | interval: {interval}s)"
+    )
+
+    video_reader = open_video_reader(video_path)
+    total_frames, fps = get_video_info(video_reader)
+    skip_frames  = int(skip_duration * fps)
+    step_frames  = max(1, int(interval * fps))
+
+    # Build the list of frame indices to sample
+    frame_indices = list(range(skip_frames, total_frames, step_frames))
+    if not frame_indices:
+        logger.warning(f"  No frames to sample for {video_name} — skipping.")
+        return []
+
+    logger.info(
+        f"  Sampling {len(frame_indices)} frames "
+        f"(every {step_frames} frames ≈ {interval}s)"
+    )
+
+    video_out_dir = os.path.join(output_dir, name_no_ext)
+    os.makedirs(video_out_dir, exist_ok=True)
+
+    metadata: list[dict] = []
+
+    # Decode in one batch; fall back to individual reads on failure
+    valid_idxs, pil_images = read_frames_batch(video_reader, frame_indices)
+
+    for frame_idx, pil_image in tqdm(
+        zip(valid_idxs, pil_images),
+        total=len(valid_idxs),
+        desc=f"  {name_no_ext} fixed-interval",
+        leave=False,
+    ):
+        frame_time = frame_idx / fps
+        frame_id   = f"{name_no_ext}_frame_{frame_idx:06d}"
+        save_path  = os.path.join(video_out_dir, f"{frame_id}.jpg")
+        pil_image.save(save_path, "JPEG", quality=95, optimize=True)
+
+        metadata.append({
+            "shot_id":       frame_id,
+            "video_source":  video_name,
+            # For fixed-interval mode the "shot" is defined as the half-interval
+            # window around the sampled frame so downstream code has sensible
+            # start/end times.
+            "start_frame":   max(0, frame_idx - step_frames // 2),
+            "end_frame":     min(total_frames - 1, frame_idx + step_frames // 2),
+            "start_time":    round(max(0.0, frame_time - interval / 2), 4),
+            "end_time":      round(min(total_frames / fps, frame_time + interval / 2), 4),
+            "best_frame":    int(frame_idx),
+            "best_time":     round(frame_time, 4),
+            "keyframe_path": save_path,
+        })
+
+    logger.info(f"  Fixed-interval: saved {len(metadata)} keyframes → {video_out_dir}")
+
+    if save_json and metadata:
+        json_path = os.path.join(video_out_dir, f"{name_no_ext}_shots.json")
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(metadata, f, indent=2, ensure_ascii=False)
+        logger.info(f"  Metadata saved: {json_path}")
+
+    return metadata
+
+
+# ---------------------------------------------------------------------------
 # Directory-level helpers
 # ---------------------------------------------------------------------------
 

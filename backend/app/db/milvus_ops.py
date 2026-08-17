@@ -9,9 +9,6 @@ class MilvusService:
     REQUIRED_FIELDS = {
         "shot_id",
         "video_source",
-        "frame_idx",
-        "start_time",
-        "end_time",
         "siglip_embedding",
         "qwen_embedding",
         "ocr_text",
@@ -21,9 +18,6 @@ class MilvusService:
     OUTPUT_FIELDS = [
         "video_source",
         "shot_id",
-        "frame_idx",
-        "start_time",
-        "end_time",
         "ocr_text",
         "asr_text",
         "detect_object",
@@ -61,31 +55,17 @@ class MilvusService:
         fields = description.get("fields")
         if fields is None:
             fields = description.get("schema", {}).get("fields", [])
-        field_map = {
-            field.get("name", field.get("field_name")): field
+        field_names = {
+            field.get("name", field.get("field_name"))
             for field in fields
             if field.get("name", field.get("field_name"))
         }
 
-        missing = sorted(self.REQUIRED_FIELDS - set(field_map))
-        shot_field = field_map.get("shot_id", {})
-        primary_field = description.get("primary_field_name")
-        shot_is_primary = bool(
-            shot_field.get("is_primary", shot_field.get("is_primary_key", False))
-        )
-        if primary_field is not None:
-            shot_is_primary = primary_field == "shot_id"
-
-        if missing or not shot_is_primary:
-            details = []
-            if missing:
-                details.append(f"missing fields: {', '.join(missing)}")
-            if not shot_is_primary:
-                details.append("shot_id is not the primary key")
+        missing = sorted(self.REQUIRED_FIELDS - field_names)
+        if missing:
             raise RuntimeError(
-                f"Collection {self.collection_name!r} uses an old schema "
-                f"({'; '.join(details)}). Re-run import_metadata.py with "
-                "--recreate_collection and import all Parquet files."
+                f"Collection {self.collection_name!r} is missing fields: "
+                f"{', '.join(missing)}. Re-run import_metadata.py and import all Parquet files."
             )
 
     def create_collection(self):
@@ -117,9 +97,6 @@ class MilvusService:
             auto_id=False,
         )
         schema.add_field(field_name="video_source", datatype=DataType.VARCHAR, max_length=512)
-        schema.add_field(field_name="frame_idx", datatype=DataType.INT64)
-        schema.add_field(field_name="start_time", datatype=DataType.FLOAT)
-        schema.add_field(field_name="end_time", datatype=DataType.FLOAT)
         schema.add_field(field_name="siglip_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.siglip_dim)
         schema.add_field(field_name="qwen_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.qwen_dim)
         schema.add_field(field_name="ocr_text", datatype=DataType.VARCHAR, max_length=30000)
