@@ -14,7 +14,9 @@ export const getBackendLanguageCode = (frontendCode: string): string => {
 // Get full image URL from relative path
 const API_BASE_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
 
-export const getFullImageUrl = (imageUrl: string, dataset?: string): string => {
+export const getFullImageUrl = (imageUrl: string | undefined | null, dataset?: string): string => {
+  if (!imageUrl) return '';
+
   // If already a full URL, return as-is
   if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
     return imageUrl;
@@ -22,14 +24,14 @@ export const getFullImageUrl = (imageUrl: string, dataset?: string): string => {
 
   // Handle flickr30k specific image paths
   if (dataset === 'flickr30k') {
-    // Backend serves flickr30k images from /flickr30k_images/
-    // imageUrl might be "/flickr30k_images/filename.jpg" or just "filename.jpg"
-    if (imageUrl.startsWith('/flickr30k_images/')) {
-      return `${API_BASE_URL}${imageUrl}`;
-    }
-    return `${API_BASE_URL}/flickr30k_images/${imageUrl}`;
+    const filename = imageUrl.startsWith('/flickr30k_images/')
+      ? imageUrl
+      : `/flickr30k_images/${imageUrl.replace(/^\/+/, '')}`;
+    return `${API_BASE_URL}${filename}`;
   }
 
-  // Otherwise, prepend the backend URL for general images (e.g., video frames)
-  return `${API_BASE_URL}${imageUrl}`;
+  // Otherwise, normalize path with leading slash
+  const path = imageUrl.startsWith('/') ? imageUrl : `/${imageUrl}`;
+  return `${API_BASE_URL}${path}`;
 };
+

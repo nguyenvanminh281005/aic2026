@@ -20,81 +20,123 @@ def _cached_video_reader(video_path: str):
 
     return decord.VideoReader(video_path, ctx=decord.cpu(0), num_threads=2)
 
+
 def range_requests_response(request: Request, file_path: str, media_type: str = "video/mp4"):
+    """
+    High-performance HTTP Range Requests response with Cloudflare and browser caching support.
+    """
     import anyio
+
     file_size = os.path.getsize(file_path)
     range_header = request.headers.get("range")
-    
+
+    common_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+    }
+
+    # Handle HEAD request
+    if request.method == "HEAD":
+        headers = {
+            **common_headers,
+            "Content-Length": str(file_size),
+            "Content-Type": media_type,
+        }
+        return Response(status_code=200, headers=headers, media_type=media_type)
+
+    CHUNK_BUFFER_SIZE = 256 * 1024  # 256 KB streaming buffer
+    MAX_CHUNK_SLICE = 8 * 1024 * 1024  # 8 MB max response slice for open-ended ranges to recycle connections quickly
+
+    # Full file streaming (no Range header)
     if not range_header:
-        # Stream the full file in chunks asynchronously
-        async def file_iterator():
+        async def full_file_iterator():
             async with await anyio.open_file(file_path, "rb") as f:
                 while True:
-                    chunk = await f.read(1024 * 1024)
+                    if await request.is_disconnected():
+                        break
+                    chunk = await f.read(CHUNK_BUFFER_SIZE)
                     if not chunk:
                         break
                     yield chunk
+
         headers = {
-            "Accept-Ranges": "bytes",
+            **common_headers,
             "Content-Length": str(file_size),
+            "Content-Type": media_type,
         }
-        return StreamingResponse(file_iterator(), headers=headers, media_type=media_type)
-        
+        return StreamingResponse(full_file_iterator(), status_code=200, headers=headers, media_type=media_type)
+
+    # Parse Range Header (e.g. "bytes=0-", "bytes=1000-2000", "bytes=-500000")
     try:
         range_str = range_header.replace("bytes=", "").strip()
-        start_str, end_str = range_str.split("-")
+        if "," in range_str:
+            range_str = range_str.split(",")[0].strip()
+
+        start_str, end_str = range_str.split("-", 1)
+
         if start_str == "":
-            # Suffix range, e.g. "bytes=-500000" means "the last 500000 bytes".
-            suffix_length = int(end_str)
-            start = max(0, file_size - suffix_length)
+            # Suffix range: e.g. "bytes=-500000" (the last 500000 bytes)
+            suffix_len = int(end_str)
+            if suffix_len <= 0:
+                raise ValueError("Suffix length must be positive")
+            start = max(0, file_size - suffix_len)
             end = file_size - 1
         else:
             start = int(start_str)
-            end = int(end_str) if end_str else file_size - 1
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid range header")
-        
-    start = max(0, start)
-    end = min(file_size - 1, end)
-    
-    # Limit the chunk size to prevent hanging connections and blocking the browser
-    # Send a maximum of 5 MB per request. The browser will automatically request the next chunk.
-    MAX_CHUNK_SIZE = 5 * 1024 * 1024 # 5 MB
-    if (end - start + 1) > MAX_CHUNK_SIZE:
-        end = start + MAX_CHUNK_SIZE - 1
-    
-    if start > end:
-        raise HTTPException(status_code=416, detail="Requested range not satisfiable")
-        
-    chunk_size = end - start + 1
-    
-    async def chunk_generator():
+            if end_str != "":
+                end = int(end_str)
+            else:
+                # Open-ended range (bytes=N-): limit to 8MB slice so HTTP connection completes and frees socket pool
+                end = min(start + MAX_CHUNK_SLICE - 1, file_size - 1)
+
+    except (ValueError, IndexError):
+        headers = {
+            **common_headers,
+            "Content-Range": f"bytes */{file_size}",
+        }
+        return Response(status_code=416, headers=headers, content="Requested range not satisfiable")
+
+    if start >= file_size or start < 0 or start > end:
+        headers = {
+            **common_headers,
+            "Content-Range": f"bytes */{file_size}",
+        }
+        return Response(status_code=416, headers=headers, content="Requested range not satisfiable")
+
+    end = min(end, file_size - 1)
+    content_length = end - start + 1
+
+    async def range_stream_generator():
         async with await anyio.open_file(file_path, "rb") as f:
             await f.seek(start)
-            bytes_left = chunk_size
-            while bytes_left > 0:
-                to_read = min(1024 * 1024, bytes_left)
-                data = await f.read(to_read)
+            bytes_remaining = content_length
+            while bytes_remaining > 0:
+                if await request.is_disconnected():
+                    break
+                read_size = min(CHUNK_BUFFER_SIZE, bytes_remaining)
+                data = await f.read(read_size)
                 if not data:
                     break
                 yield data
-                bytes_left -= len(data)
-                
+                bytes_remaining -= len(data)
+
     headers = {
+        **common_headers,
         "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(chunk_size),
+        "Content-Length": str(content_length),
         "Content-Type": media_type,
     }
-    
-    return StreamingResponse(chunk_generator(), status_code=206, headers=headers, media_type=media_type)
+
+    return StreamingResponse(range_stream_generator(), status_code=206, headers=headers, media_type=media_type)
+
 
 @router.get("/frames/{filename}")
+@router.head("/frames/{filename}")
 async def get_frame_image(filename: str):
     """
-    Serve a frame image from the configured FRAME_DIR.
+    Serve a frame image from the configured FRAME_DIR with long-term caching.
     """
-    if not filename.endswith(".jpg"):
+    if not (filename.endswith(".jpg") or filename.endswith(".png") or filename.endswith(".webp")):
         filename += ".jpg"
 
     # Extract video name (e.g., L30_V083 from L30_V083_frame_002173)
@@ -103,13 +145,25 @@ async def get_frame_image(filename: str):
     # Path is FRAME_DIR / video_name / filename
     path = os.path.join(settings.FRAME_DIR, video_name, filename)
     
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="Frame image not found")
+    if not os.path.isfile(path):
+        # Fallback 1: flat directory
+        fallback = os.path.join(settings.FRAME_DIR, filename)
+        if os.path.isfile(fallback):
+            path = fallback
+        else:
+            raise HTTPException(status_code=404, detail=f"Frame image not found: {filename}")
         
-    return FileResponse(path)
+    return FileResponse(
+        path,
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Accept-Ranges": "bytes",
+        }
+    )
 
 
 @router.get("/video-frame/{video_id}/{frame_idx}")
+@router.head("/video-frame/{video_id}/{frame_idx}")
 def get_video_frame(video_id: str, frame_idx: int):
     """Decode an exact source-video frame for TRAKE result inspection."""
     if frame_idx < 0:
@@ -138,7 +192,9 @@ def get_video_frame(video_id: str, frame_idx: int):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Could not decode frame: {exc}") from exc
 
+
 @router.get("/videos/{filename}")
+@router.head("/videos/{filename}")
 async def get_video_file(filename: str, request: Request):
     """
     Serve a video file with HTTP Range requests support.
@@ -149,3 +205,4 @@ async def get_video_file(filename: str, request: Request):
         return range_requests_response(request, video_path)
 
     raise HTTPException(status_code=404, detail="Video file not found")
+

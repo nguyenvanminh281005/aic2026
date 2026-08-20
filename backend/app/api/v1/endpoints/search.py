@@ -142,15 +142,25 @@ def build_frame_result(hit: dict, score: float) -> dict:
     shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
     frame_idx = hit.get("frame_idx")
     if frame_idx is None:
-        match = re.search(r"_frame_(\d+)$", shot_id)
+        match = re.search(r"(?:frame_|_shot_|_|\b)(\d+)$", shot_id)
         frame_idx = int(match.group(1)) if match else 0
+
+    # Look up video FPS for exact timestamp calculation
+    fps = 25.0
+    cache = _load_metadata_cache()
+    if video_id in cache and cache[video_id].get("fps"):
+        fps = float(cache[video_id]["fps"])
+
+    timestamp = round(float(frame_idx) / fps, 3) if fps > 0 else 0.0
+
     return {
         "frame_id": shot_id,
         "video_id": video_id,
         "frame_idx": int(frame_idx),
-        "timestamp": float(hit.get("start_time", 0.0)),
-        "start_time": float(hit.get("start_time", 0.0)),
-        "end_time": float(hit.get("end_time", 0.0)),
+        "fps": fps,
+        "timestamp": timestamp,
+        "start_time": timestamp,
+        "end_time": timestamp,
         "image_url": f"/frames/{shot_id}",
         "score": float(score),
         "ocr_text": hit.get("ocr_text", ""),

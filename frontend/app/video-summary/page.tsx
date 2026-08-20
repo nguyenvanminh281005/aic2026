@@ -174,6 +174,8 @@ function VideoSummaryContent() {
         {selectedFrame && (
           <VideoPlayer
             videoId={selectedFrame.video_id}
+            frameIdx={selectedFrame.frame_idx}
+            shotId={selectedFrame.frame_id}
             timestamp={selectedFrame.timestamp}
             className="w-full"
           />

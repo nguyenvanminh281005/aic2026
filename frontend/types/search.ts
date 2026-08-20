@@ -19,6 +19,7 @@ export interface FrameResult {
   frame_id: string;
   video_id: string;
   frame_idx: number;
+  fps?: number;
   timestamp: string | number;
   start_time: number;
   end_time: number;
