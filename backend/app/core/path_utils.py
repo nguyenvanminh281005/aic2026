@@ -79,9 +79,19 @@ def resolve_video_path(filename: str) -> Optional[str]:
         video_path = os.path.join(settings.VIDEO_DIR, filename)
         if os.path.exists(video_path):
             return video_path
+
+        # 4. Fallback: search in VIDEO_DIR for matching basename
+        base_name = os.path.basename(filename)
+        if not base_name.endswith(".mp4"):
+            base_name += ".mp4"
+        import glob
+        matches = glob.glob(os.path.join(settings.VIDEO_DIR, "**", base_name), recursive=True)
+        if matches and os.path.exists(matches[0]):
+            return matches[0]
             
     except Exception as e:
         # print(f"Error resolving path for '{filename}': {e}")
         pass
 
     return None
+

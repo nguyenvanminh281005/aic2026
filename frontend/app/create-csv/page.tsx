@@ -8,6 +8,7 @@ import Button from "@/components/ui/Button";
 import LoadingSpinner from "@/components/ui/LoadingSpinner";
 import VideoPlayer from "@/components/search/VideoPlayer";
 import { getVideoMetadata, VideoMetadata } from "@/lib/api/video";
+import { timestampToSeconds, formatTimestamp } from "@/lib/utils";
 import { QueryType, CSVConfig, CSVPreviewData } from "@/types/csv";
 import { Download, Upload, ArrowLeft } from "lucide-react";
 import Link from "next/link";
@@ -186,31 +187,16 @@ function CreateCSVContent() {
     return frame / videoMetadata.fps;
   };
 
-  // Convert timestamp to frame index (MM:SS format)
+  // Convert timestamp to frame index
   const timestampToFrame = (ts: string): number => {
     if (!videoMetadata?.fps) return 0;
-    const parts = ts.split(':');
-    if (parts.length !== 2) return 0;
-    const minutes = parseInt(parts[0]) || 0;
-    const seconds = parseInt(parts[1]) || 0;
-    const totalSeconds = minutes * 60 + seconds;
+    const totalSeconds = timestampToSeconds(ts);
     return Math.floor(totalSeconds * videoMetadata.fps);
   };
 
-  // Convert timestamp to seconds
-  const timestampToSeconds = (ts: string): number => {
-    const parts = ts.split(':');
-    if (parts.length !== 2) return 0;
-    const minutes = parseInt(parts[0]) || 0;
-    const seconds = parseInt(parts[1]) || 0;
-    return minutes * 60 + seconds;
-  };
-
-  // Convert seconds to timestamp string (MM:SS format)
+  // Convert seconds to timestamp string (HH:MM:SS or MM:SS format)
   const secondsToTimestamp = (seconds: number): string => {
-    const minutes = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    return formatTimestamp(seconds);
   };
 
   // Convert seconds to frame index

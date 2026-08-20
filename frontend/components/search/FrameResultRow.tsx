@@ -29,25 +29,7 @@ export default function FrameResultRow({
 
   const topFrame = frames[0];
 
-  const handlePlayVideo = async (frame: FrameResult) => {
-    try {
-      const frameIndex = frame.frame_idx;
-      if (Number.isFinite(frameIndex)) {
-        // We need to import getVideoMetadata from '@/lib/api/video' at the top
-        const { getVideoMetadata } = await import('@/lib/api/video');
-        const metadata = await getVideoMetadata(frame.video_id);
-        if (metadata && metadata.fps && metadata.fps > 0) {
-          const newTimestamp = frameIndex / metadata.fps;
-          setVideoFrame({ ...frame, timestamp: newTimestamp });
-          setIsVideoModalOpen(true);
-          return;
-        }
-      }
-    } catch (error) {
-      console.error("Failed to get video metadata for accurate seeking:", error);
-    }
-    
-    // Fallback if parsing or metadata fetch fails
+  const handlePlayVideo = (frame: FrameResult) => {
     setVideoFrame(frame);
     setIsVideoModalOpen(true);
   };
@@ -172,8 +154,10 @@ export default function FrameResultRow({
         {videoFrame && (
           <VideoPlayer
             videoId={videoFrame.video_id}
+            frameIdx={videoFrame.frame_idx}
+            shotId={videoFrame.frame_id}
             timestamp={videoFrame.timestamp}
-            seekToTime={typeof videoFrame.timestamp === 'number' ? videoFrame.timestamp : undefined}
+            fps={videoFrame.fps}
             className="w-full"
           />
         )}
