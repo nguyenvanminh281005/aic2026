@@ -45,7 +45,13 @@ def range_requests_response(request: Request, file_path: str, media_type: str = 
         return Response(status_code=200, headers=headers, media_type=media_type)
 
     CHUNK_BUFFER_SIZE = 256 * 1024  # 256 KB streaming buffer
-    MAX_CHUNK_SLICE = 8 * 1024 * 1024  # 8 MB max response slice for open-ended ranges to recycle connections quickly
+    # Max response slice for open-ended ranges (e.g. "bytes=1000-"). Traffic is
+    # HTTP/2 through Cloudflare, which multiplexes many streams over one
+    # connection, so there's no need to slice tightly just to free up a
+    # browser socket. A larger slice means far fewer round-trips during
+    # normal playback (each round-trip pays the full Cloudflare + tunnel
+    # latency), while still bounding how long any single stream can run.
+    MAX_CHUNK_SLICE = 64 * 1024 * 1024  # 64 MB
 
     # Full file streaming (no Range header)
     if not range_header:

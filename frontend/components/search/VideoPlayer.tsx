@@ -320,7 +320,6 @@ export default function VideoPlayer({
         className={`rounded-lg ${className}`}
         preload="metadata"
         playsInline
-        crossOrigin="anonymous"
         onLoadedMetadata={handleLoadedMetadata}
         onCanPlay={handleCanPlay}
         onSeeked={handleSeeked}
