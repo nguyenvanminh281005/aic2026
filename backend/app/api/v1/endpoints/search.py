@@ -1,3 +1,7 @@
+import asyncio
+import functools
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi import APIRouter, HTTPException, UploadFile, File
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
@@ -19,6 +23,20 @@ from backend.app.core.config import settings
 from backend.app.core.path_utils import resolve_video_path
 
 router = APIRouter()
+
+# ---------------------------------------------------------------------------
+# Shared executor for blocking calls (GPU inference, Milvus SDK, decord reads)
+# so a search request never stalls the asyncio event loop that also streams
+# video byte ranges.
+# ---------------------------------------------------------------------------
+_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="search-blocking")
+
+
+async def _run_blocking(func, *args, **kwargs):
+    """Run a blocking call off the event loop so it can't stall video streaming."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_EXECUTOR, functools.partial(func, *args, **kwargs))
+
 
 # ---------------------------------------------------------------------------
 # Video metadata cache – loaded lazily from scan_video_metadata.json
@@ -51,6 +69,42 @@ def _load_metadata_cache() -> Dict[str, Any]:
     return _VIDEO_METADATA_CACHE
 
 
+def _get_video_fps_sync(video_id: str) -> float:
+    """
+    Blocking fps lookup: pre-scanned cache first, else a quick decord read
+    (metadata-only, no frame decode) that gets cached back so later lookups
+    for the same video are instant. This is the same accuracy the
+    /video-metadata endpoint provides, so search results and the manual
+    lookup never disagree.
+    """
+    cache = _load_metadata_cache()
+    entry = cache.get(video_id)
+    if entry and entry.get("fps"):
+        return float(entry["fps"])
+
+    video_path = resolve_video_path(f"{video_id}.mp4")
+    if video_path and os.path.exists(video_path):
+        try:
+            import decord
+            vr = decord.VideoReader(video_path, num_threads=1)
+            fps = float(vr.get_avg_fps())
+            if fps > 0:
+                cache[video_id] = {**(entry or {}), "fps": round(fps, 4), "success": True}
+                return fps
+        except Exception as e:
+            print(f"[fps-lookup] Failed to read fps for {video_id}: {e}")
+
+    return 25.0  # Last-resort default when the file truly can't be read.
+
+
+async def _get_video_fps(video_id: str) -> float:
+    """Fast path from cache; only hits the executor on a cold cache."""
+    cache = _load_metadata_cache()
+    entry = cache.get(video_id)
+    if entry and entry.get("fps"):
+        return float(entry["fps"])
+    return await _run_blocking(_get_video_fps_sync, video_id)
+
 
 class QueryParams(BaseModel):
     text: str
@@ -61,7 +115,7 @@ class QueryParams(BaseModel):
     asr_text: Optional[str] = ''
     object_text: Optional[str] = ''
     collection_name: Optional[str] = None
-    
+
     # Dual query options (optional)
     search_type: Optional[str] = None
     weight_clip: Optional[float] = None
@@ -87,11 +141,11 @@ def load_image_from_url_or_path(img_url: str) -> Image.Image:
     filename = os.path.basename(img_url)
     if not filename.endswith(".jpg"):
         filename += ".jpg"
-        
+
     # Attempt to extract subfolder (e.g., L01_V001 from L01_V001_frame_0001 or L01_V001_shot_0001)
     match = re.match(r"(L\d+_V\d+)", filename)
     video_name = match.group(1) if match else ""
-    
+
     path = os.path.join(settings.FRAME_DIR, video_name, filename)
     if not os.path.exists(path):
         # fallback to flat directory
@@ -99,7 +153,7 @@ def load_image_from_url_or_path(img_url: str) -> Image.Image:
 
     if os.path.exists(path):
         return Image.open(path).convert('RGB')
-        
+
     # If it's a web URL:
     if img_url.startswith("http://") or img_url.startswith("https://"):
         try:
@@ -108,7 +162,7 @@ def load_image_from_url_or_path(img_url: str) -> Image.Image:
             return Image.open(io.BytesIO(response.content)).convert('RGB')
         except Exception as e:
             raise ValueError(f"Could not fetch image from URL: {e}")
-            
+
     raise ValueError(f"Image not found locally at {path} and is not a valid HTTP URL: {img_url}")
 
 def calculate_similarity(query: str, text: str) -> float:
@@ -135,7 +189,7 @@ def normalize_milvus_hit(hit: dict) -> dict:
     return normalized
 
 
-def build_frame_result(hit: dict, score: float) -> dict:
+async def build_frame_result(hit: dict, score: float) -> dict:
     hit = normalize_milvus_hit(hit)
     video_path = hit.get("video_source", "")
     video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
@@ -145,11 +199,9 @@ def build_frame_result(hit: dict, score: float) -> dict:
         match = re.search(r"(?:frame_|_shot_|_|\b)(\d+)$", shot_id)
         frame_idx = int(match.group(1)) if match else 0
 
-    # Look up video FPS for exact timestamp calculation
-    fps = 25.0
-    cache = _load_metadata_cache()
-    if video_id in cache and cache[video_id].get("fps"):
-        fps = float(cache[video_id]["fps"])
+    # Same cache + live-decord fallback as /video-metadata, so this never
+    # disagrees with the accurate value and auto-seek lands on the right frame.
+    fps = await _get_video_fps(video_id)
 
     timestamp = round(float(frame_idx) / fps, 3) if fps > 0 else 0.0
 
@@ -170,31 +222,32 @@ def build_frame_result(hit: dict, score: float) -> dict:
 
 async def execute_query(params: QueryParams, limit: int = 100):
     col_name = params.collection_name or milvus_service.collection_name
-    
+
     if milvus_service.client is None:
-        milvus_service.connect()
-    milvus_service.client.load_collection(col_name)
-    
+        await _run_blocking(milvus_service.connect)
+    await _run_blocking(milvus_service.client.load_collection, col_name)
+
     modality_results = {}
     pool_size = limit * 5  # Retrieve more candidates for better rank fusion
-    
+
     # 1. Vector Search (SigLIP text-to-image)
     if params.text and params.text.strip():
         vector_query = params.text.strip()
-        
+
         if params.model == 'qwen':
             if not qwen_embedding_service.is_loaded:
-                qwen_embedding_service.load_model()
-            query_emb = qwen_embedding_service.get_text_embedding(vector_query)
+                await _run_blocking(qwen_embedding_service.load_model)
+            query_emb = await _run_blocking(qwen_embedding_service.get_text_embedding, vector_query)
             anns_field = "qwen_embedding"
         else:
             if not siglip_service.is_loaded:
-                siglip_service.load_model()
-            query_emb = siglip_service.get_text_embedding(vector_query)
+                await _run_blocking(siglip_service.load_model)
+            query_emb = await _run_blocking(siglip_service.get_text_embedding, vector_query)
             anns_field = "siglip_embedding"
-        
+
         search_params = {"metric_type": "COSINE", "params": {"ef": max(128, pool_size)}}
-        raw_results = milvus_service.client.search(
+        raw_results = await _run_blocking(
+            milvus_service.client.search,
             collection_name=col_name,
             data=[query_emb.tolist()],
             anns_field=anns_field,
@@ -211,7 +264,8 @@ async def execute_query(params: QueryParams, limit: int = 100):
     if params.ocr_text and params.ocr_text.strip():
         ocr_q = params.ocr_text.strip()
         ocr_filter = build_case_insensitive_filter("ocr_text", ocr_q)
-        ocr_hits = milvus_service.client.query(
+        ocr_hits = await _run_blocking(
+            milvus_service.client.query,
             collection_name=col_name,
             filter=ocr_filter,
             limit=pool_size,
@@ -226,7 +280,8 @@ async def execute_query(params: QueryParams, limit: int = 100):
     if params.asr_text and params.asr_text.strip():
         asr_q = params.asr_text.strip()
         asr_filter = build_case_insensitive_filter("asr_text", asr_q)
-        asr_hits = milvus_service.client.query(
+        asr_hits = await _run_blocking(
+            milvus_service.client.query,
             collection_name=col_name,
             filter=asr_filter,
             limit=pool_size,
@@ -240,7 +295,8 @@ async def execute_query(params: QueryParams, limit: int = 100):
     if params.object_text and params.object_text.strip():
         obj_q = params.object_text.strip()
         obj_filter = build_case_insensitive_filter("detected_objects", obj_q)
-        obj_hits = milvus_service.client.query(
+        obj_hits = await _run_blocking(
+            milvus_service.client.query,
             collection_name=col_name,
             filter=obj_filter,
             limit=pool_size,
@@ -250,57 +306,56 @@ async def execute_query(params: QueryParams, limit: int = 100):
             obj_hits.sort(key=lambda x: calculate_similarity(obj_q, x.get("detect_object", "")), reverse=True)
             modality_results['object'] = obj_hits
 
-    results = []
-    
     # Preserve the original cosine scores when vector search is the only modality.
     if set(modality_results) == {'vector'}:
-        return [
+        return list(await asyncio.gather(*(
             build_frame_result(hit, hit.get("distance", 0.0))
             for hit in modality_results['vector'][:limit]
-        ]
+        )))
 
     # 5. Apply Reciprocal Rank Fusion (RRF) only for multi-modal search.
     if modality_results:
         k = 60 # Standard constant for RRF
         rrf_scores = defaultdict(float)
         metadata = {}
-        
+
         for mod, hits in modality_results.items():
             for rank, hit in enumerate(hits):
                 hit = normalize_milvus_hit(hit)
                 video_path = hit.get("video_source", "")
                 video_id = os.path.basename(video_path).replace(".mp4", "").replace(".avi", "")
                 shot_id = hit.get("shot_id") or f"{video_id}_shot_{hit.get('id')}"
-                
+
                 # RRF formula: 1 / (k + rank)
                 rrf_scores[shot_id] += 1.0 / (k + rank + 1)
-                
+
                 if shot_id not in metadata:
                     metadata[shot_id] = {
                         "hit": hit,
                         "video_id": video_id,
                         "timestamp": float(hit.get("start_time", 0.0))
                     }
-                    
+
         # Sort fused results by final RRF score
         sorted_shots = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:limit]
-        
-        for shot_id, score in sorted_shots:
-            meta = metadata[shot_id]
-            hit = meta["hit"]
-            results.append(build_frame_result(hit, score))
+
+        results = list(await asyncio.gather(*(
+            build_frame_result(metadata[shot_id]["hit"], score)
+            for shot_id, score in sorted_shots
+        )))
     else:
         # Fallback if no search modalities were triggered
-        raw_results = milvus_service.client.query(
+        raw_results = await _run_blocking(
+            milvus_service.client.query,
             collection_name=col_name,
             filter='shot_id != ""',
             limit=limit,
             output_fields=milvus_service.OUTPUT_FIELDS
         )
-        if raw_results:
-            for hit in raw_results:
-                results.append(build_frame_result(hit, 0.0))
-                
+        results = list(await asyncio.gather(*(
+            build_frame_result(hit, 0.0) for hit in raw_results
+        ))) if raw_results else []
+
     return results
 
 @router.post("/longclip_query")
@@ -325,32 +380,33 @@ async def similarity_url(params: SimilarityParams):
 
 async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: str = None, model: str = 'siglip'):
     try:
-        image = load_image_from_url_or_path(image_url)
+        image = await _run_blocking(load_image_from_url_or_path, image_url)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to load image from {image_url}: {e}")
-        
+
     if model == 'qwen':
         if not qwen_embedding_service.is_loaded:
-            qwen_embedding_service.load_model()
-        query_emb = qwen_embedding_service.get_image_embedding(image)
+            await _run_blocking(qwen_embedding_service.load_model)
+        query_emb = await _run_blocking(qwen_embedding_service.get_image_embedding, image)
         anns_field = "qwen_embedding"
     else:
         if not siglip_service.is_loaded:
-            siglip_service.load_model()
-        query_emb = siglip_service.get_image_embedding(image)
+            await _run_blocking(siglip_service.load_model)
+        query_emb = await _run_blocking(siglip_service.get_image_embedding, image)
         anns_field = "siglip_embedding"
-    
+
     col_name = milvus_service.collection_name
     if milvus_service.client is None:
-        milvus_service.connect()
-    milvus_service.client.load_collection(col_name)
-    
+        await _run_blocking(milvus_service.connect)
+    await _run_blocking(milvus_service.client.load_collection, col_name)
+
     search_params = {
         "metric_type": "COSINE",
         "params": {"ef": 128},
     }
-    
-    raw_results = milvus_service.client.search(
+
+    raw_results = await _run_blocking(
+        milvus_service.client.search,
         collection_name=col_name,
         data=[query_emb.tolist()],
         anns_field=anns_field,
@@ -358,13 +414,12 @@ async def execute_similarity_search(image_url: str, top_k: int = 50, dataset: st
         limit=top_k,
         output_fields=milvus_service.OUTPUT_FIELDS
     )
-    
-    results = []
+
     if raw_results and len(raw_results) > 0:
-        for hit in raw_results[0]:
-            results.append(build_frame_result(hit, hit.get("distance", 0.0)))
-            
-    return results
+        return list(await asyncio.gather(*(
+            build_frame_result(hit, hit.get("distance", 0.0)) for hit in raw_results[0]
+        )))
+    return []
 
 @router.post("/similarity-upload")
 async def similarity_upload(
@@ -378,29 +433,30 @@ async def similarity_upload(
         image = Image.open(io.BytesIO(contents)).convert('RGB')
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process uploaded file: {e}")
-        
+
     if model == 'qwen':
         if not qwen_embedding_service.is_loaded:
-            qwen_embedding_service.load_model()
-        query_emb = qwen_embedding_service.get_image_embedding(image)
+            await _run_blocking(qwen_embedding_service.load_model)
+        query_emb = await _run_blocking(qwen_embedding_service.get_image_embedding, image)
         anns_field = "qwen_embedding"
     else:
         if not siglip_service.is_loaded:
-            siglip_service.load_model()
-        query_emb = siglip_service.get_image_embedding(image)
+            await _run_blocking(siglip_service.load_model)
+        query_emb = await _run_blocking(siglip_service.get_image_embedding, image)
         anns_field = "siglip_embedding"
-    
+
     col_name = milvus_service.collection_name
     if milvus_service.client is None:
-        milvus_service.connect()
-    milvus_service.client.load_collection(col_name)
-    
+        await _run_blocking(milvus_service.connect)
+    await _run_blocking(milvus_service.client.load_collection, col_name)
+
     search_params = {
         "metric_type": "COSINE",
         "params": {"ef": 128},
     }
-    
-    raw_results = milvus_service.client.search(
+
+    raw_results = await _run_blocking(
+        milvus_service.client.search,
         collection_name=col_name,
         data=[query_emb.tolist()],
         anns_field=anns_field,
@@ -408,52 +464,31 @@ async def similarity_upload(
         limit=top_k,
         output_fields=milvus_service.OUTPUT_FIELDS
     )
-    
-    results = []
+
     if raw_results and len(raw_results) > 0:
-        for hit in raw_results[0]:
-            results.append(build_frame_result(hit, hit.get("distance", 0.0)))
-            
-    return results
+        return list(await asyncio.gather(*(
+            build_frame_result(hit, hit.get("distance", 0.0)) for hit in raw_results[0]
+        )))
+    return []
 
 @router.get("/videos")
 async def get_videos():
     root_dir = settings.VIDEO_DIR
     if not os.path.exists(root_dir) or len(glob.glob(os.path.join(root_dir, "*"))) == 0:
         root_dir = "./data_aic"
-    
+
     video_files = glob.glob(os.path.join(root_dir, "**", "*.mp4"), recursive=True) + \
                   glob.glob(os.path.join(root_dir, "**", "*.avi"), recursive=True)
-                  
+
     video_ids = sorted(list(set([os.path.basename(v).replace(".mp4", "").replace(".avi", "") for v in video_files])))
     return {"videos": video_ids}
 
-@router.get("/video-metadata/{video_name}")
-async def get_video_metadata(video_name: str):
-    """
-    Return video metadata (fps, duration, width, height, frame_count).
-    Uses pre-scanned JSON cache for instant responses.
-    Falls back to live decord scan if not cached yet.
-    """
-    # 1. Try in-memory cache (loaded from scan_video_metadata.json)
-    cache = _load_metadata_cache()
-    if video_name in cache and cache[video_name].get("success"):
-        entry = cache[video_name]
-        return {
-            "fps": entry["fps"],
-            "duration": entry["duration"],
-            "width": entry["width"],
-            "height": entry["height"],
-            "frame_count": entry["frame_count"],
-            "file_size_mb": entry.get("file_size_mb"),
-            "codec": "h264",
-            "success": True,
-        }
 
-    # 2. Live fallback – resolve path and scan with decord
+def _scan_video_metadata_sync(video_name: str) -> dict:
+    """Blocking decord scan used by /video-metadata on a cache miss."""
     video_path = resolve_video_path(video_name)
     if not video_path or not os.path.exists(video_path):
-        raise HTTPException(status_code=404, detail="Video not found")
+        return {"success": False, "error": "Video not found"}
 
     try:
         import decord
@@ -477,13 +512,43 @@ async def get_video_metadata(video_name: str):
             "codec": "h264",
             "success": True,
         }
-
-        # Store back into cache so subsequent requests are instant
-        cache[video_name] = {**result, "path": video_path}
+        # Store back into cache so subsequent requests (and search results
+        # via _get_video_fps) are instant and agree with this value.
+        _load_metadata_cache()[video_name] = {**result, "path": video_path}
         return result
-
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read video metadata: {e}")
+        return {"success": False, "error": str(e)}
+
+
+@router.get("/video-metadata/{video_name}")
+async def get_video_metadata(video_name: str):
+    """
+    Return video metadata (fps, duration, width, height, frame_count).
+    Uses pre-scanned JSON cache for instant responses.
+    Falls back to a live decord scan (off the event loop) if not cached yet.
+    """
+    # 1. Try in-memory cache (loaded from scan_video_metadata.json)
+    cache = _load_metadata_cache()
+    if video_name in cache and cache[video_name].get("success"):
+        entry = cache[video_name]
+        return {
+            "fps": entry["fps"],
+            "duration": entry["duration"],
+            "width": entry["width"],
+            "height": entry["height"],
+            "frame_count": entry["frame_count"],
+            "file_size_mb": entry.get("file_size_mb"),
+            "codec": "h264",
+            "success": True,
+        }
+
+    # 2. Live fallback – resolve path and scan with decord, off the event loop.
+    result = await _run_blocking(_scan_video_metadata_sync, video_name)
+    if not result.get("success"):
+        if result.get("error") == "Video not found":
+            raise HTTPException(status_code=404, detail="Video not found")
+        raise HTTPException(status_code=500, detail=f"Failed to read video metadata: {result.get('error')}")
+    return result
 
 
 @router.get("/video-metadata-reload")
@@ -500,25 +565,27 @@ async def reload_video_metadata():
 async def get_video_frames(video_id: str):
     col_name = milvus_service.collection_name
     if milvus_service.client is None:
-        milvus_service.connect()
-    milvus_service.client.load_collection(col_name)
-    
-    raw_results = milvus_service.client.query(
+        await _run_blocking(milvus_service.connect)
+    await _run_blocking(milvus_service.client.load_collection, col_name)
+
+    raw_results = await _run_blocking(
+        milvus_service.client.query,
         collection_name=col_name,
         filter=f'video_source like "%{video_id}%"',
         limit=1000,
         output_fields=milvus_service.OUTPUT_FIELDS
     )
-    
-    results = []
-    if raw_results:
-        raw_results = sorted(
-            raw_results,
-            key=lambda x: (x.get("frame_idx", 0), x.get("shot_id", "")),
-        )
-        for hit in raw_results:
-            results.append(build_frame_result(hit, 1.0))
-    return results
+
+    if not raw_results:
+        return []
+
+    raw_results = sorted(
+        raw_results,
+        key=lambda x: (x.get("frame_idx", 0), x.get("shot_id", "")),
+    )
+    return list(await asyncio.gather(*(
+        build_frame_result(hit, 1.0) for hit in raw_results
+    )))
 
 @router.post("/submit-relevant")
 async def submit_relevant(params: SubmitRelevantParams):
