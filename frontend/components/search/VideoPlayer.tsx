@@ -309,7 +309,7 @@ export default function VideoPlayer({
   const videoUrl = `${backendBase}/videos/${cleanVideoId}.mp4`;
 
   return (
-    <div className="relative">
+    <div className="relative w-full flex flex-col items-center">
       <video
         ref={videoRef}
         key={videoUrl}
@@ -335,7 +335,7 @@ export default function VideoPlayer({
         Trình duyệt không hỗ trợ video.
       </video>
       {targetFrameIdx !== null && targetFrameIdx !== undefined && (
-        <div className="mt-1 flex items-center justify-between text-xs text-gray-500 px-1">
+        <div className="w-full mt-1.5 flex items-center justify-between text-xs text-gray-500 px-1">
           <span>Target Frame: <strong className="text-gray-800">#{targetFrameIdx}</strong></span>
           <span>Time: <strong className="text-gray-800">{desiredSeconds.toFixed(2)}s</strong> ({formatTimestamp(desiredSeconds)})</span>
           {videoFps && <span>FPS: <strong className="text-gray-800">{videoFps.toFixed(2)}</strong></span>}

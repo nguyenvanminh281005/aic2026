@@ -10,7 +10,21 @@ import VideoPlayer from "@/components/search/VideoPlayer";
 import { getVideoMetadata, VideoMetadata } from "@/lib/api/video";
 import { timestampToSeconds, formatTimestamp } from "@/lib/utils";
 import { QueryType, CSVConfig, CSVPreviewData } from "@/types/csv";
-import { Download, Upload, ArrowLeft } from "lucide-react";
+import { 
+  Download, 
+  Upload, 
+  ArrowLeft, 
+  Film, 
+  FileText, 
+  Check, 
+  Copy, 
+  Sliders, 
+  Table, 
+  X,
+  Play,
+  RotateCcw,
+  Loader2
+} from "lucide-react";
 import Link from "next/link";
 
 // Type for saved file configuration
@@ -644,167 +658,284 @@ function CreateCSVContent() {
     console.log(`🗑️ Deleted file: ${fileName}, ${newFiles.length} files remaining`);
   };
 
+  // Frame and seconds step controls
+  const handleStepFrame = (delta: number) => {
+    const curFrame = parseInt(frameIdx) || 0;
+    const newFrame = Math.max(0, curFrame + delta);
+    handleFrameIdxChange(newFrame.toString());
+  };
+
+  const handleStepSeconds = (delta: number) => {
+    const curSeconds = timestampToSeconds(timestamp);
+    const newSeconds = Math.max(0, curSeconds + delta);
+    handleTimestampChange(secondsToTimestamp(newSeconds));
+  };
+
+  // Copy CSV to clipboard
+  const [isCopied, setIsCopied] = useState(false);
+  const handleCopyCSV = () => {
+    let csvText = "";
+    csvPreview.rows.forEach(row => {
+      if (queryType === "qa") {
+        csvText += `${row[0]}, ${row[1]}, "${row[2]}"\n`;
+      } else {
+        csvText += row.join(", ") + "\n";
+      }
+    });
+    navigator.clipboard.writeText(csvText);
+    setIsCopied(true);
+    setTimeout(() => setIsCopied(false), 2000);
+  };
+
   return (
-    <main className="h-full bg-gray-50 overflow-hidden">
-      <div className="h-full px-4 sm:px-6 lg:px-8 py-4">
-        <div className="h-full flex flex-col">
-          {/* Header */}
-          <div className="mb-4 flex-shrink-0">
+    <main className="h-full bg-slate-100/60 overflow-hidden flex flex-col">
+      {/* Top Header Bar */}
+      <header className="bg-white border-b border-gray-200 px-4 py-2.5 flex-shrink-0 shadow-xs">
+        <div className="flex items-center justify-between gap-4">
+          {/* Left: Brand & Back */}
+          <div className="flex items-center gap-3">
             <Link
               href="/search"
-              className="inline-flex items-center gap-2 text-blue-600 hover:text-blue-800 mb-2"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
+              title="Quay lại tìm kiếm"
             >
               <ArrowLeft className="w-4 h-4" />
-              Quay lại tìm kiếm
             </Link>
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-2xl font-bold text-gray-900">
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base sm:text-lg font-bold text-gray-900 leading-tight">
                   Create CSV Submission
                 </h1>
-                <p className="text-sm text-gray-600 mt-1">
-                  Tạo file CSV để nộp kết quả tìm kiếm
-                </p>
+                <span className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                  queryType === 'kis' ? 'bg-blue-100 text-blue-700' :
+                  queryType === 'qa' ? 'bg-purple-100 text-purple-700' :
+                  'bg-amber-100 text-amber-800'
+                }`}>
+                  {queryType} mode
+                </span>
               </div>
-              
-              {/* Upload Query Files */}
-              <div>
-                <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md text-sm font-semibold transition-colors">
-                  <Upload className="w-4 h-4" />
-                  Upload Query Files (.txt)
-                  <input
-                    type="file"
-                    accept=".txt"
-                    multiple
-                    onChange={handleUploadQuery}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              <p className="text-xs text-gray-500 hidden sm:block">
+                Tạo và xuất file CSV nộp kết quả thi đấu AIC
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Actions */}
+          <div className="flex items-center gap-2">
+            {/* Upload Button */}
+            <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg text-xs font-semibold transition-all shadow-xs">
+              <Upload className="w-3.5 h-3.5 text-slate-600" />
+              <span className="hidden sm:inline">Upload Query (.txt)</span>
+              <span className="sm:hidden">Upload</span>
+              {queryFiles.length > 0 && (
+                <span className="bg-blue-600 text-white rounded-full px-1.5 py-0.2 text-[10px]">
+                  {queryFiles.length}
+                </span>
+              )}
+              <input
+                type="file"
+                accept=".txt"
+                multiple
+                onChange={handleUploadQuery}
+                className="hidden"
+              />
+            </label>
+
+            {/* Export Button */}
+            <button
+              onClick={handleExportCSV}
+              disabled={!videoName}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all shadow-xs ${
+                videoName
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer hover:shadow'
+                  : 'bg-gray-200 text-gray-400 cursor-not-allowed'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV ({csvPreview.rows.length})</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Query Files & Prompt Bar (if loaded) */}
+      {queryFiles.length > 0 && (
+        <div className="bg-white border-b border-gray-200 px-4 py-2 flex-shrink-0">
+          <div className="flex flex-col gap-1.5">
+            {/* Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mr-1 flex-shrink-0 flex items-center gap-1">
+                <FileText className="w-3 h-3" /> Files:
+              </span>
+              {queryFiles.map((file, index) => (
+                <div
+                  key={index}
+                  className={`group flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-all flex-shrink-0 cursor-pointer ${
+                    activeFileIndex === index
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80'
+                  }`}
+                  onClick={() => handleSwitchFile(index)}
+                >
+                  <span className="max-w-[140px] truncate">{file.name}</span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteFile(index);
+                    }}
+                    className={`rounded-full p-0.5 transition-colors ${
+                      activeFileIndex === index
+                        ? 'hover:bg-blue-700 text-white'
+                        : 'hover:bg-red-100 hover:text-red-600 text-gray-400'
+                    }`}
+                    title="Xoá file"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
             </div>
 
-            {/* File Tabs */}
-            {queryFiles.length > 0 && (
-              <div className="mt-4">
-                <div className="flex items-center gap-2 flex-wrap border-b border-gray-200 pb-2">
-                  {queryFiles.map((file, index) => (
-                    <div
-                      key={index}
-                      className={`flex items-center gap-1 px-3 py-1.5 text-sm font-medium rounded-t-md transition-colors ${
-                        activeFileIndex === index
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                      }`}
-                    >
-                      <button
-                        onClick={() => handleSwitchFile(index)}
-                        className="flex-1"
-                      >
-                        {file.name}
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteFile(index);
-                        }}
-                        className="ml-1 hover:bg-red-500 hover:bg-opacity-20 rounded p-0.5 transition-colors"
-                        title="Delete file"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                  ))}
+            {/* Active Query Text Preview */}
+            {queryFiles[activeFileIndex] && (
+              <div className="flex items-center justify-between gap-2 p-2 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+                <div className="flex-1 min-w-0 font-mono text-slate-800 line-clamp-2 select-all">
+                  <span className="font-sans font-semibold text-slate-500 mr-2 uppercase text-[10px] bg-slate-200/80 px-1.5 py-0.5 rounded">
+                    Query
+                  </span>
+                  {queryFiles[activeFileIndex].content}
                 </div>
-                
-                {/* Query Text Display */}
-                {queryFiles[activeFileIndex] && (
-                  <div className="mt-2 p-3 bg-gray-50 rounded-md border border-gray-200">
-                    <p className="text-xs font-semibold text-gray-700 mb-1">Query Content:</p>
-                    <p className="text-sm text-gray-900 font-mono whitespace-pre-wrap break-all">
-                      {queryFiles[activeFileIndex].content}
-                    </p>
-                  </div>
-                )}
               </div>
             )}
           </div>
+        </div>
+      )}
 
-          {/* Main Content */}
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-4 gap-4 overflow-hidden">
-            {/* Left Sidebar - 1/4 */}
-            <aside className="lg:col-span-1 h-full overflow-y-auto">
-              <Card className="p-4 h-full">
-                <h2 className="text-lg font-bold text-gray-900 mb-4">Configuration</h2>
+      {/* Main 2-Column Work Area */}
+      <div className="flex-1 p-3 sm:p-4 min-h-0 overflow-hidden">
+        <div className="h-full grid grid-cols-1 lg:grid-cols-12 gap-3.5 overflow-hidden">
+          
+          {/* Left Column: Configuration & CSV Table (5 of 12) */}
+          <div className="lg:col-span-5 h-full flex flex-col gap-3 overflow-y-auto pr-0.5">
+            
+            {/* Card 1: Configuration Form */}
+            <div className="bg-white rounded-xl border border-gray-200 p-3.5 shadow-xs flex-shrink-0">
+              <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700 flex items-center gap-1.5">
+                  <Sliders className="w-3.5 h-3.5 text-blue-600" />
+                  Query Configuration
+                </h2>
+              </div>
 
-                {/* Query Type */}
-                <div className="mb-4">
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
+              <div className="space-y-2.5">
+                {/* Query Type Segmented Switch */}
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 mb-1">
                     Query Type
                   </label>
-                  <select
-                    value={queryType}
-                    onChange={(e) => setQueryType(e.target.value as QueryType)}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900"
-                  >
-                    <option value="kis">KIS (Keyframe Image Search)</option>
-                    <option value="qa">Q&A (Question Answer)</option>
-                    <option value="trake">TRAKE (Temporal Action)</option>
-                  </select>
+                  <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setQueryType("kis")}
+                      className={`py-1 text-xs font-semibold rounded-md transition-all ${
+                        queryType === "kis"
+                          ? "bg-white text-blue-600 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      KIS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQueryType("qa")}
+                      className={`py-1 text-xs font-semibold rounded-md transition-all ${
+                        queryType === "qa"
+                          ? "bg-white text-purple-600 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      Q&A
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQueryType("trake")}
+                      className={`py-1 text-xs font-semibold rounded-md transition-all ${
+                        queryType === "trake"
+                          ? "bg-white text-amber-700 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      TRAKE
+                    </button>
+                  </div>
                 </div>
 
-                {/* Video Name */}
-                <div className="mb-4">
+                {/* Video ID */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-gray-600">
+                      Video ID (8 ký tự)
+                    </label>
+                    {videoName.length >= 8 && (
+                      <span className="text-[11px] font-medium text-emerald-600 flex items-center gap-1">
+                        <Check className="w-3 h-3" /> Hợp lệ
+                      </span>
+                    )}
+                  </div>
                   <TextInput
-                    label="Video Name (8 chars)"
                     value={videoName}
                     onChange={(e) => setVideoName(e.target.value)}
-                    placeholder="K01_V006"
+                    placeholder="K01_V006 hoặc L01_V001"
                   />
                   {isLoadingVideo && (
-                    <p className="text-xs text-blue-600 mt-1">Loading video...</p>
+                    <div className="text-xs text-blue-600 mt-1 flex items-center gap-1.5 font-medium">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang tải video...
+                    </div>
                   )}
                   {videoError && (
                     <p className="text-xs text-red-600 mt-1">{videoError}</p>
                   )}
                 </div>
 
-                {/* Frame Index & Timestamp - 2 columns */}
-                <div className="mb-4 grid grid-cols-2 gap-2">
-                  <TextInput
-                    label="Frame Index"
-                    type="number"
-                    value={frameIdx}
-                    onChange={(e) => handleFrameIdxChange(e.target.value)}
-                    placeholder="0"
-                  />
-                  <TextInput
-                    label="Timestamp (MM:SS)"
-                    value={timestamp}
-                    onChange={(e) => handleTimestampChange(e.target.value)}
-                    placeholder="00:00"
-                  />
+                {/* Frame Index & Timestamp */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <TextInput
+                      label="Target Frame"
+                      type="number"
+                      value={frameIdx}
+                      onChange={(e) => handleFrameIdxChange(e.target.value)}
+                      placeholder="0"
+                    />
+                  </div>
+                  <div>
+                    <TextInput
+                      label="Timestamp (MM:SS)"
+                      value={timestamp}
+                      onChange={(e) => handleTimestampChange(e.target.value)}
+                      placeholder="00:00"
+                    />
+                  </div>
                 </div>
 
-                {/* Answer (QA only) */}
+                {/* Q&A Answer (QA only) */}
                 {queryType === "qa" && (
-                  <div className="mb-4">
+                  <div className="p-2.5 bg-purple-50/70 border border-purple-100 rounded-lg">
                     <TextInput
-                      label="Answer"
+                      label="Answer Text"
                       value={answer}
                       onChange={(e) => setAnswer(e.target.value)}
-                      placeholder="Enter answer"
+                      placeholder="Nhập câu trả lời..."
                     />
                   </div>
                 )}
 
-                {/* TRAKE Inputs (TRAKE only) */}
+                {/* TRAKE Columns & Frames (TRAKE only) */}
                 {queryType === "trake" && (
-                  <div className="mb-4">
-                    <div className="mb-2">
-                      <label className="block text-sm font-medium text-gray-700 mb-2">
-                        Number of TRAKE Columns
+                  <div className="p-2.5 bg-amber-50/60 border border-amber-200/80 rounded-lg space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-amber-900">
+                        TRAKE Columns:
                       </label>
                       <input
                         type="number"
@@ -812,158 +943,323 @@ function CreateCSVContent() {
                         max="10"
                         value={trakeColumns}
                         onChange={(e) => handleTrakeColumnsChange(e.target.value)}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900"
-                        placeholder="3"
+                        className="w-16 px-2 py-0.5 text-xs border border-amber-300 rounded bg-white text-center font-bold"
                       />
                     </div>
-                    
-                    {/* TRAKE Frame Inputs */}
-                    <div className="space-y-2">
-                      <label className="block text-sm font-medium text-gray-700">
-                        TRAKE Frame Values
-                      </label>
-                      {trakeFrames.map((frameValue, index) => (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {trakeFrames.map((frameVal, idx) => (
                         <TextInput
-                          key={index}
-                          label={`TRAKE ${index + 1}`}
+                          key={idx}
+                          label={`Frame ${idx + 1}`}
                           type="number"
-                          value={frameValue}
-                          onChange={(e) => handleTrakeFrameChange(index, e.target.value)}
-                          placeholder={`Frame ${index + 1}`}
+                          value={frameVal}
+                          onChange={(e) => handleTrakeFrameChange(idx, e.target.value)}
+                          placeholder={`Col ${idx + 1}`}
                         />
                       ))}
                     </div>
                   </div>
                 )}
 
-                {/* Frame Increment & Number of Rows - 2 columns */}
-                <div className="mb-4 grid grid-cols-2 gap-2">
+                {/* Frame Increment & Number of Rows */}
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
                   <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-gray-600">
+                        Frame Step
+                      </label>
+                      {videoMetadata?.fps && (
+                        <button
+                          type="button"
+                          onClick={() => setIncrement(Math.round(videoMetadata.fps).toString())}
+                          className="text-[10px] text-blue-600 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded font-medium"
+                          title="Đặt bước nhảy = FPS video"
+                        >
+                          = FPS ({Math.round(videoMetadata.fps)})
+                        </button>
+                      )}
+                    </div>
                     <TextInput
-                      label="Frame Increment"
                       type="number"
                       value={increment}
                       onChange={(e) => setIncrement(e.target.value)}
                       placeholder="30"
                     />
-                    {videoMetadata?.fps && (
-                      <p className="text-xs text-gray-500 mt-1">
-                        FPS: {Math.round(videoMetadata.fps)}
-                      </p>
-                    )}
                   </div>
-                  <TextInput
-                    label="Number of Rows"
-                    type="number"
-                    value={numRows}
-                    onChange={(e) => setNumRows(e.target.value)}
-                    placeholder="10"
-                  />
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-600 mb-1">
+                      Rows Count
+                    </label>
+                    <TextInput
+                      type="number"
+                      value={numRows}
+                      onChange={(e) => setNumRows(e.target.value)}
+                      placeholder="10"
+                    />
+                  </div>
                 </div>
+              </div>
+            </div>
 
-                {/* Export Button */}
-                <Button
-                  onClick={handleExportCSV}
-                  className="w-10 h-10 bg-green-600 hover:bg-green-700 flex items-center justify-center p-0"
-                >
-                  <Download className="w-10 h-10" />
-                </Button>
+            {/* Card 2: CSV Preview */}
+            <div className="bg-white rounded-xl border border-gray-200 p-3.5 shadow-xs flex-1 flex flex-col min-h-[220px]">
+              <div className="flex items-center justify-between mb-2 pb-2 border-b border-gray-100 flex-shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <Table className="w-3.5 h-3.5 text-emerald-600" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700">CSV Output Preview</h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full">
+                    {csvPreview.rows.length} rows
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyCSV}
+                    className="text-xs text-gray-600 hover:text-blue-600 font-medium flex items-center gap-1 bg-gray-50 hover:bg-gray-100 px-2 py-0.5 rounded border border-gray-200 transition-colors"
+                    title="Copy CSV to clipboard"
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3 h-3 text-green-600" />
+                        <span className="text-green-600">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
 
-                {/* CSV Preview - Moved here */}
-                <div className="mt-4">
-                  <h3 className="text-sm font-semibold text-gray-900 mb-2">CSV Preview</h3>
-                  <div className="overflow-x-auto overflow-y-auto max-h-96 border border-gray-200 rounded-md">
-                    <table className="min-w-full divide-y divide-gray-200 text-xs">
-                      <thead className="bg-gray-50 sticky top-0">
-                        <tr>
-                          {csvPreview.headers.map((header, idx) => (
-                            <th
-                              key={idx}
-                              className="px-2 py-1.5 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                            >
-                              {header}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="bg-white divide-y divide-gray-200">
-                        {csvPreview.rows.map((row, rowIdx) => (
-                          <tr key={rowIdx} className={rowIdx % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
-                            {row.map((cell, cellIdx) => (
-                              <td
-                                key={cellIdx}
-                                className="px-2 py-1.5 whitespace-nowrap text-gray-900"
-                              >
-                                {queryType === "qa" && cellIdx === 2 ? `"${cell}"` : cell}
-                              </td>
-                            ))}
-                          </tr>
+              {/* Table */}
+              <div className="flex-1 overflow-x-auto overflow-y-auto border border-gray-200 rounded-lg max-h-48 bg-slate-50/50">
+                <table className="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead className="bg-slate-100 sticky top-0">
+                    <tr>
+                      {csvPreview.headers.map((hdr, idx) => (
+                        <th
+                          key={idx}
+                          className="px-3 py-1.5 text-left text-[11px] font-bold text-slate-600 uppercase tracking-wider whitespace-nowrap"
+                        >
+                          {hdr}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="bg-white divide-y divide-gray-100">
+                    {csvPreview.rows.map((row, rIdx) => (
+                      <tr key={rIdx} className="hover:bg-blue-50/40 transition-colors">
+                        {row.map((cell, cIdx) => (
+                          <td
+                            key={cIdx}
+                            className="px-3 py-1.5 whitespace-nowrap text-slate-800 font-mono text-[11px]"
+                          >
+                            {queryType === "qa" && cIdx === 2 ? `"${cell}"` : cell}
+                          </td>
                         ))}
-                      </tbody>
-                    </table>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Bottom Export Button */}
+              <div className="mt-2.5 pt-2 border-t border-gray-100 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  disabled={!videoName}
+                  className={`w-full py-2 px-4 rounded-lg font-semibold text-xs flex items-center justify-center gap-2 transition-all ${
+                    videoName
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer'
+                      : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV ({queryFiles.length > 0 && activeFileIndex < queryFiles.length ? getFilenameWithoutExt(queryFiles[activeFileIndex].name) + '.csv' : `${videoName || 'result'}_${queryType}.csv`})
+                </button>
+              </div>
+            </div>
+
+          </div>
+
+          {/* Right Column: Video Inspector (7 of 12) */}
+          <div className="lg:col-span-7 h-full flex flex-col overflow-y-auto">
+            {videoName.length >= 8 ? (
+              <div className="bg-white rounded-xl border border-gray-200 p-3.5 shadow-xs flex flex-col h-full">
+                
+                {/* Header */}
+                <div className="flex items-center justify-between mb-2.5 border-b border-gray-100 pb-2 flex-shrink-0">
+                  <div className="flex items-center gap-2">
+                    <Film className="w-4 h-4 text-blue-600" />
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Video Inspector:</h2>
+                    <span className="font-mono text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
+                      {videoName}
+                    </span>
                   </div>
-                  {csvPreview.rows.length > 0 && (
-                    <p className="text-xs text-gray-500 mt-1">
-                      Total: {csvPreview.rows.length} rows
-                    </p>
+
+                  {videoMetadata && (
+                    <div className="flex items-center gap-1.5 text-xs text-gray-500 font-mono">
+                      <span className="bg-slate-100 px-2 py-0.5 rounded">
+                        {videoMetadata.width}x{videoMetadata.height}
+                      </span>
+                      <span className="bg-slate-100 px-2 py-0.5 rounded font-bold text-slate-700">
+                        {videoMetadata.fps.toFixed(1)} FPS
+                      </span>
+                    </div>
                   )}
                 </div>
-              </Card>
-            </aside>
 
-            {/* Right Content - 3/4 */}
-            <section className="lg:col-span-3 h-full overflow-y-auto">
-              {/* Video Player */}
-              {videoName.length >= 8 && (
-                <Card className="p-4">
-                  <h2 className="text-lg font-semibold text-gray-900 mb-3">Video Preview</h2>
-                  {isLoadingVideo ? (
-                    <div className="flex justify-center py-20">
-                      <LoadingSpinner />
-                    </div>
-                  ) : videoError ? (
-                    <div className="text-center py-20 text-red-600">
-                      <p>{videoError}</p>
-                    </div>
-                  ) : (
-                    <div>
+                {/* Video Player Display */}
+                {isLoadingVideo ? (
+                  <div className="flex-1 flex flex-col items-center justify-center py-20 bg-slate-900 rounded-xl">
+                    <LoadingSpinner />
+                    <p className="text-xs text-slate-400 mt-2">Đang tải video metadata...</p>
+                  </div>
+                ) : videoError ? (
+                  <div className="flex-1 flex flex-col items-center justify-center py-20 bg-red-50 text-red-600 rounded-xl border border-red-200 p-6 text-center">
+                    <p className="font-semibold text-sm mb-1">{videoError}</p>
+                    <p className="text-xs text-gray-500">Vui lòng kiểm tra lại tên Video ID hoặc backend server.</p>
+                  </div>
+                ) : (
+                  <div className="flex-1 flex flex-col justify-between space-y-2.5">
+                    {/* Video Screen Box */}
+                    <div className="bg-slate-950 rounded-xl p-2.5 flex flex-col items-center justify-center shadow-md border border-slate-800">
                       <VideoPlayer
                         videoId={videoName}
                         timestamp={timestamp}
                         onTimeUpdate={handleVideoTimeUpdate}
                         seekToTime={seekToTime}
-                        className="w-full"
+                        className="w-auto max-w-full max-h-[44vh] 2xl:max-h-[50vh] object-contain rounded-lg shadow-sm"
                       />
-                      
-                      {/* Video Metadata - Below video */}
-                      {videoMetadata && (
-                        <div className="mt-4 p-3 bg-blue-50 rounded-md">
-                          <h3 className="text-sm font-semibold text-gray-900 mb-2">Video Information</h3>
-                          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm text-gray-700">
-                            <div>
-                              <span className="font-medium">FPS:</span> {videoMetadata.fps.toFixed(2)}
-                            </div>
-                            <div>
-                              <span className="font-medium">Duration:</span> {videoMetadata.duration.toFixed(2)}s
-                            </div>
-                            <div>
-                              <span className="font-medium">Resolution:</span> {videoMetadata.width}x{videoMetadata.height}
-                            </div>
-                            <div>
-                              <span className="font-medium">Frames:</span> {videoMetadata.frame_count}
-                            </div>
-                            <div>
-                              <span className="font-medium">Codec:</span> {videoMetadata.codec}
-                            </div>
+
+                      {/* Frame Stepper Control Toolbar */}
+                      <div className="w-full mt-2 pt-2 border-t border-slate-800 flex items-center justify-between px-2 text-slate-300">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleStepSeconds(-5)}
+                            className="px-2 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 rounded transition-colors"
+                            title="Lùi 5 giây"
+                          >
+                            -5s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStepSeconds(-1)}
+                            className="px-2 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 rounded transition-colors"
+                            title="Lùi 1 giây"
+                          >
+                            -1s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStepFrame(-1)}
+                            className="px-2 py-1 text-[11px] font-semibold bg-blue-950 hover:bg-blue-900 text-blue-300 border border-blue-800/60 rounded transition-colors"
+                            title="Lùi 1 Frame"
+                          >
+                            -1 Frame
+                          </button>
+                        </div>
+
+                        <div className="text-center font-mono text-xs text-slate-300">
+                          <span className="text-blue-400 font-bold">#{frameIdx || 0}</span>
+                          <span className="text-slate-500 mx-1.5">|</span>
+                          <span className="text-emerald-400 font-medium">{timestamp || "00:00"}</span>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleStepFrame(1)}
+                            className="px-2 py-1 text-[11px] font-semibold bg-blue-950 hover:bg-blue-900 text-blue-300 border border-blue-800/60 rounded transition-colors"
+                            title="Tiến 1 Frame"
+                          >
+                            +1 Frame
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStepSeconds(1)}
+                            className="px-2 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 rounded transition-colors"
+                            title="Tiến 1 giây"
+                          >
+                            +1s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStepSeconds(5)}
+                            className="px-2 py-1 text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 rounded transition-colors"
+                            title="Tiến 5 giây"
+                          >
+                            +5s
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Video Metadata Cards */}
+                    {videoMetadata && (
+                      <div className="p-2.5 bg-slate-50 border border-slate-200/80 rounded-xl">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                          <div className="bg-white p-2 rounded-lg border border-slate-200/60 shadow-2xs">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">FPS</span>
+                            <span className="font-bold text-slate-800 text-sm">{videoMetadata.fps.toFixed(2)}</span>
+                          </div>
+                          <div className="bg-white p-2 rounded-lg border border-slate-200/60 shadow-2xs">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Duration</span>
+                            <span className="font-bold text-slate-800 text-sm">{videoMetadata.duration.toFixed(1)}s</span>
+                          </div>
+                          <div className="bg-white p-2 rounded-lg border border-slate-200/60 shadow-2xs">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Resolution</span>
+                            <span className="font-bold text-slate-800 text-sm">{videoMetadata.width}x{videoMetadata.height}</span>
+                          </div>
+                          <div className="bg-white p-2 rounded-lg border border-slate-200/60 shadow-2xs">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Total Frames</span>
+                            <span className="font-bold text-slate-800 text-sm">{videoMetadata.frame_count}</span>
+                          </div>
+                          <div className="bg-white p-2 rounded-lg border border-slate-200/60 shadow-2xs">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold tracking-wider">Codec</span>
+                            <span className="font-bold text-slate-800 text-sm">{videoMetadata.codec}</span>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  )}
-                </Card>
-              )}
-            </section>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              </div>
+            ) : (
+              <div className="bg-white rounded-xl border border-dashed border-slate-300 p-8 h-full flex flex-col items-center justify-center text-center shadow-xs">
+                <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-3 shadow-inner">
+                  <Film className="w-8 h-8" />
+                </div>
+                <h3 className="text-base font-bold text-slate-800 mb-1">Video Player & Inspector</h3>
+                <p className="text-xs text-slate-500 max-w-sm mb-4">
+                  Nhập Video ID (8 ký tự) ở bảng bên trái hoặc chọn query file để phát video và chọn keyframe chính xác.
+                </p>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-400">Gợi ý mẫu:</span>
+                  <button
+                    type="button"
+                    onClick={() => setVideoName("K01_V006")}
+                    className="px-2.5 py-1 text-xs font-mono font-semibold bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-700 rounded-md border border-slate-200 transition-colors"
+                  >
+                    K01_V006
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVideoName("L01_V001")}
+                    className="px-2.5 py-1 text-xs font-mono font-semibold bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-700 rounded-md border border-slate-200 transition-colors"
+                  >
+                    L01_V001
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
+
         </div>
       </div>
     </main>
