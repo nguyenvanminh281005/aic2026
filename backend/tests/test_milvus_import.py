@@ -46,7 +46,7 @@ class FakeMilvusClient:
     def __init__(self, existing_description=None):
         self.existing_description = existing_description
         self.schema = None
-        self.rows = {}
+        self.rows = []
         self.flush_count = 0
 
     def has_collection(self, _collection_name):
@@ -68,67 +68,69 @@ class FakeMilvusClient:
     def create_index(self, **_kwargs):
         return None
 
-    def upsert(self, collection_name, data):
-        for row in data:
-            self.rows[row["shot_id"]] = dict(row)
-        return {"upsert_count": len(data)}
+    def insert(self, collection_name, data):
+        self.rows.extend(data)
+        return {"ids": list(range(len(data)))}
 
     def flush(self, _collection_name):
         self.flush_count += 1
 
 
 class MilvusImportTests(unittest.TestCase):
-    def test_new_schema_uses_shot_id_primary_key_and_temporal_fields(self):
+    def test_schema_uses_auto_id_primary_key_and_expected_fields(self):
         service = MilvusService()
         service.client = FakeMilvusClient()
 
         service.create_collection()
 
-        self.assertFalse(service.client.schema.options["auto_id"])
+        self.assertTrue(service.client.schema.options["auto_id"])
         fields = {
             field["field_name"]: field
             for field in service.client.schema.fields
         }
-        self.assertTrue(fields["shot_id"]["is_primary"])
-        self.assertFalse(fields["shot_id"]["auto_id"])
-        self.assertIn("frame_idx", fields)
-        self.assertIn("start_time", fields)
-        self.assertIn("end_time", fields)
-        self.assertNotIn("id", fields)
+        self.assertTrue(fields["id"]["is_primary"])
+        self.assertTrue(fields["id"]["auto_id"])
+        self.assertIn("shot_id", fields)
+        self.assertIn("video_source", fields)
+        self.assertIn("siglip_embedding", fields)
+        self.assertIn("qwen_embedding", fields)
+        self.assertIn("ocr_text", fields)
+        self.assertIn("asr_text", fields)
+        self.assertIn("detect_object", fields)
+        self.assertNotIn("frame_idx", fields)
+        self.assertNotIn("start_time", fields)
+        self.assertNotIn("end_time", fields)
 
     def test_old_collection_schema_is_rejected(self):
         service = MilvusService()
         service.client = FakeMilvusClient({
-            "primary_field_name": "id",
             "fields": [
                 {"name": "id", "is_primary": True},
                 {"name": "shot_id", "is_primary": False},
             ],
         })
 
-        with self.assertRaisesRegex(RuntimeError, "--recreate_collection"):
+        with self.assertRaisesRegex(RuntimeError, "missing fields"):
             service.create_collection()
 
-    def test_upsert_replaces_an_existing_shot(self):
+    def test_insert_data(self):
         service = MilvusService()
         service.client = FakeMilvusClient()
 
-        service.upsert_data([{"shot_id": "frame-1", "ocr_text": "old"}])
-        service.upsert_data([{"shot_id": "frame-1", "ocr_text": "new"}])
+        service.insert_data([{"shot_id": "frame-1", "ocr_text": "text1"}])
+        service.insert_data([{"shot_id": "frame-2", "ocr_text": "text2"}])
 
-        self.assertEqual(len(service.client.rows), 1)
-        self.assertEqual(service.client.rows["frame-1"]["ocr_text"], "new")
+        self.assertEqual(len(service.client.rows), 2)
+        self.assertEqual(service.client.rows[0]["shot_id"], "frame-1")
+        self.assertEqual(service.client.rows[1]["shot_id"], "frame-2")
 
-    def test_import_maps_frame_and_time_metadata(self):
+    def test_import_maps_fields_to_milvus(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sample.parquet"
             pd.DataFrame([
                 {
                     "video_source": "L01_V001.mp4",
                     "shot_id": "L01_V001_frame_000123",
-                    "frame_idx": 123,
-                    "start_time": 4.0,
-                    "end_time": 5.5,
                     "visual_embedding": json.dumps(
                         [0.1] * import_metadata.milvus_service.siglip_dim
                     ),
@@ -144,16 +146,22 @@ class MilvusImportTests(unittest.TestCase):
             batches = []
             with patch.object(
                 import_metadata.milvus_service,
-                "upsert_data",
+                "insert_data",
                 side_effect=lambda batch: batches.append(batch),
             ):
                 count = import_metadata.process_parquet_file(str(path))
 
         self.assertEqual(count, 1)
-        self.assertEqual(batches[0][0]["frame_idx"], 123)
-        self.assertEqual(batches[0][0]["start_time"], 4.0)
-        self.assertEqual(batches[0][0]["end_time"], 5.5)
+        self.assertEqual(batches[0][0]["video_source"], "L01_V001.mp4")
+        self.assertEqual(batches[0][0]["shot_id"], "L01_V001_frame_000123")
         self.assertEqual(batches[0][0]["ocr_text"], "xin chao")
+        self.assertEqual(batches[0][0]["detect_object"], "[]")
+        self.assertNotIn("id", batches[0][0])
+        self.assertNotIn("frame_idx", batches[0][0])
+        self.assertNotIn("start_time", batches[0][0])
+        self.assertNotIn("end_time", batches[0][0])
+        self.assertEqual(len(batches[0][0]["siglip_embedding"]), import_metadata.milvus_service.siglip_dim)
+        self.assertEqual(len(batches[0][0]["qwen_embedding"]), import_metadata.milvus_service.qwen_dim)
 
 
 if __name__ == "__main__":

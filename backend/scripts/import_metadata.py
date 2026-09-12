@@ -20,20 +20,19 @@ from backend.app.db.milvus_ops import milvus_service
 REQUIRED_PARQUET_COLUMNS = {
     "video_source",
     "shot_id",
-    "frame_idx",
-    "start_time",
-    "end_time",
-    "visual_embedding",
     "qwen_embedding",
     "ocr_text",
     "asr_text",
-    "detected_objects",
 }
 
 
 def validate_parquet_schema(file_path):
     columns = set(pq.read_schema(file_path).names)
     missing_columns = sorted(REQUIRED_PARQUET_COLUMNS - columns)
+    if not ("visual_embedding" in columns or "siglip_embedding" in columns):
+        missing_columns.append("visual_embedding (or siglip_embedding)")
+    if not ("detected_objects" in columns or "detect_object" in columns):
+        missing_columns.append("detected_objects (or detect_object)")
     if missing_columns:
         raise ValueError(
             f"Parquet {file_path} is missing required columns: "
@@ -90,30 +89,27 @@ def process_parquet_file(file_path):
             raise ValueError(
                 f"Row {idx} in {file_path} has an empty video_source or shot_id"
             )
-        record["frame_idx"] = int(sanitize(row.get("frame_idx"), 0))
-        record["start_time"] = float(sanitize(row.get("start_time"), 0.0))
-        record["end_time"] = float(sanitize(row.get("end_time"), 0.0))
         record["ocr_text"] = str(sanitize(row.get("ocr_text"), "")).lower()
         record["asr_text"] = str(sanitize(row.get("asr_text"), "")).lower()
         
-        # Parquet has 'detected_objects', Milvus has 'detect_object'
-        record["detect_object"] = str(sanitize(row.get("detected_objects"), "")).lower()
+        # Parquet has 'detected_objects' (or 'detect_object'), Milvus has 'detect_object'
+        detect_obj = row.get("detect_object") if "detect_object" in row and not pd.isna(row.get("detect_object")) else row.get("detected_objects")
+        record["detect_object"] = str(sanitize(detect_obj, "")).lower()
         
-        # Parquet has 'visual_embedding', Milvus has 'siglip_embedding'
-        record["siglip_embedding"] = sanitize_embedding(row.get("visual_embedding"), milvus_service.siglip_dim)
+        # Parquet has 'visual_embedding' (or 'siglip_embedding'), Milvus has 'siglip_embedding'
+        visual_emb = row.get("siglip_embedding") if "siglip_embedding" in row and not (isinstance(row.get("siglip_embedding"), float) and pd.isna(row.get("siglip_embedding"))) else row.get("visual_embedding")
+        record["siglip_embedding"] = sanitize_embedding(visual_emb, milvus_service.siglip_dim)
         
         record["qwen_embedding"] = sanitize_embedding(row.get("qwen_embedding"), milvus_service.qwen_dim)
             
-        # Optional: verify that at least one embedding is present? 
-        # But we'll just insert whatever fields are mapped
         data_to_insert.append(record)
     
-    # shot_id is the primary key, so rerunning this import updates existing rows.
+    # Insert records into Milvus (id is auto-generated primary key)
     batch_size = 1000
     for i in range(0, len(data_to_insert), batch_size):
         batch = data_to_insert[i:i+batch_size]
         try:
-            milvus_service.upsert_data(batch)
+            milvus_service.insert_data(batch)
         except Exception as e:
             logger.error(f"Failed to insert batch {i//batch_size} for file {file_path}: {e}")
             raise
@@ -126,10 +122,7 @@ def main():
     parser.add_argument(
         "--recreate_collection",
         action="store_true",
-        help=(
-            "Drop and recreate the target collection before import. This is "
-            "required once when migrating from the old auto-ID schema."
-        ),
+        help="Drop and recreate the target collection before import.",
     )
     args = parser.parse_args()
 
@@ -177,7 +170,7 @@ def main():
     for file_path in parquet_files:
         total_records += process_parquet_file(file_path)
     logger.info(
-        f"Import complete: upserted {total_records} records from "
+        f"Import complete: inserted {total_records} records from "
         f"{len(parquet_files)} Parquet files"
     )
 

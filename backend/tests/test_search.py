@@ -12,15 +12,15 @@ class FakeMilvusClient:
         self.collection_name = collection_name
 
     def search(self, **kwargs):
+        # Mirrors the real Milvus schema: frame_idx/start_time/end_time are
+        # NOT stored fields, so build_frame_result() must derive frame_idx
+        # from shot_id and the timestamp from frame_idx/fps.
         return [[{
             "id": 42,
             "distance": 0.875,
             "entity": {
                 "video_source": "L30_V015.mp4",
                 "shot_id": "L30_V015_frame_006558",
-                "frame_idx": 6558,
-                "start_time": 218.6,
-                "end_time": 220.1,
                 "ocr_text": "Tac gia: Ngoc Phuong",
                 "asr_text": "",
                 "detect_object": "[]",
@@ -48,6 +48,9 @@ class SearchResultTest(unittest.TestCase):
     def test_vector_only_query_returns_cosine_and_entity_metadata(self):
         original_client = search.milvus_service.client
         search.milvus_service.client = FakeMilvusClient()
+        # Seed a known fps so the frame_idx/fps timestamp calc is deterministic
+        # instead of falling back to the 25.0 default (no real video file here).
+        search._load_metadata_cache()["L30_V015"] = {"fps": 30.0, "success": True}
         try:
             with patch.object(
                 search.qwen_embedding_service,
@@ -64,6 +67,7 @@ class SearchResultTest(unittest.TestCase):
                 ))
         finally:
             search.milvus_service.client = original_client
+            del search._VIDEO_METADATA_CACHE["L30_V015"]
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["frame_id"], "L30_V015_frame_006558")
@@ -73,8 +77,9 @@ class SearchResultTest(unittest.TestCase):
             results[0]["image_url"],
             "/video-frame/L30_V015/6558",
         )
+        # 6558 / 30.0 fps
         self.assertAlmostEqual(results[0]["timestamp"], 218.6)
-        self.assertAlmostEqual(results[0]["end_time"], 220.1)
+        self.assertAlmostEqual(results[0]["end_time"], 218.6)
         self.assertAlmostEqual(results[0]["score"], 0.875)
         self.assertEqual(results[0]["ocr_text"], "Tac gia: Ngoc Phuong")
 

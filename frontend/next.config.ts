@@ -2,6 +2,12 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  allowedDevOrigins: [
+    'aic.nvming.id.vn',
+    '*.nvming.id.vn',
+    'localhost:3000',
+    '127.0.0.1:3000',
+  ],
   images: {
     remotePatterns: [
       {

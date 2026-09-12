@@ -7,6 +7,7 @@ import asyncio
 
 class MilvusService:
     REQUIRED_FIELDS = {
+        "id",
         "shot_id",
         "video_source",
         "siglip_embedding",
@@ -16,6 +17,7 @@ class MilvusService:
         "detect_object",
     }
     OUTPUT_FIELDS = [
+        "id",
         "video_source",
         "shot_id",
         "ocr_text",
@@ -84,19 +86,19 @@ class MilvusService:
         
         # Define fields using MilvusClient's schema API
         schema = self.client.create_schema(
-            auto_id=False,
+            auto_id=True,
             enable_dynamic_field=False,
             description="AIC 2026 Multi-modal Collection"
         )
         
         schema.add_field(
-            field_name="shot_id",
-            datatype=DataType.VARCHAR,
-            max_length=256,
+            field_name="id",
+            datatype=DataType.INT64,
             is_primary=True,
-            auto_id=False,
+            auto_id=True,
         )
         schema.add_field(field_name="video_source", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="shot_id", datatype=DataType.VARCHAR, max_length=256)
         schema.add_field(field_name="siglip_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.siglip_dim)
         schema.add_field(field_name="qwen_embedding", datatype=DataType.FLOAT_VECTOR, dim=self.qwen_dim)
         schema.add_field(field_name="ocr_text", datatype=DataType.VARCHAR, max_length=30000)

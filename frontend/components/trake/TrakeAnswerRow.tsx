@@ -90,8 +90,8 @@ export default function TrakeAnswerRow({ answer }: TrakeAnswerRowProps) {
           <div>
             <VideoPlayer
               videoId={answer.video_id}
+              frameIdx={selectedFrame.frame_idx}
               timestamp={selectedFrame.timestamp ?? 0}
-              seekToTime={selectedFrame.timestamp ?? undefined}
               className="w-full"
             />
             <p className="mt-3 text-sm text-gray-700">
