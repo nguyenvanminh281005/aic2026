@@ -1,60 +1,27 @@
 % -----------------------------------------------------------------------
-%  Section 4 — Querying, Interaction, and Competition Strategy
+%  Section 4 — Retrieval Interface and Competition Workflow
 % -----------------------------------------------------------------------
-\section{Querying, Interaction, and Competition Strategy}
+\section{Retrieval Interface and Competition Workflow}
 
-\subsection{Query Formulation and Multi-Modal Search}
+\subsection{Query Modes}
+The web interface (Next.js/React, served at \texttt{aic.nvming.id.vn}) supports four query types: (1)~\textbf{text} — natural-language sentence encoded by SigLIP2 or Qwen3-VL; (2)~\textbf{image} — reference image encoded and matched against the visual index; (3)~\textbf{OCR text} — substring match over stored recognition results; (4)~\textbf{ASR / object keyword} — search over transcript and object-count fields. During competition, Vietnamese descriptions were reformulated into English retrieval queries using Gemini to improve semantic match quality.
 
-The search interface accepts four types of queries, each routing to a different backend branch:
+\subsection{Per-Frame Actions and Answer Export}
+Each result card offers: seekable video playback at the keyframe timestamp, a ``find similar'' button for reverse image search, a video-summary panel showing all OCR/ASR/object text for the same video, and a one-click CSV export button. The answer-export page previews all selected entries and generates the final submission CSV.
 
-\begin{enumerate}
-  \item \textbf{Natural-language text query.}
-        The input sentence is encoded by the selected visual model (SigLIP2 or Qwen3-VL) and used to retrieve the $k$ most similar keyframes by approximate nearest-neighbor search in Milvus. The query can be in Vietnamese or English; both are supported natively by the multilingual SigLIP2 encoder, and Qwen3-VL handles them equally well through its instruction-following objective.
+\subsection{Team Workflow}
+Each round begins with parallel individual search ($\approx$5--6 questions per member, 30--60\,min). The team then resolves remaining questions collectively, with roles split across prompt engineering, answer verification, and system monitoring.
 
-  \item \textbf{Image-based query.}
-        A reference image is uploaded and encoded by the selected visual model. The resulting vector is matched against the keyframe index in exactly the same way as a text query. This mode is particularly effective when a team member has already found a visually similar frame and wishes to retrieve related ones.
-
-  \item \textbf{OCR text lookup.}
-        A text string is matched against the OCR field in Milvus using substring or full-text search. Results are keyframes whose extracted on-screen text contains the query string, ranked by text relevance score.
-
-  \item \textbf{ASR / object keyword search.}
-        The user can search over the speech transcript field or the object-count description field using keyword queries. This allows retrieval of frames where a specific spoken phrase was uttered or where a particular object configuration is present.
-\end{enumerate}
-
-\paragraph{Query reformulation with LLM assistance.}
-A notable part of the team's workflow was the use of Gemini as a query rewriter. Vietnamese competition questions often contained culturally specific references or ambiguous phrasing. Team members would paraphrase the question in Vietnamese and pass it to Gemini with an instruction to rewrite it as a clear, descriptive English sentence optimized for image retrieval. The rewritten query was then entered into the search interface. This step consistently improved the quality of semantic search results, particularly for SigLIP2, which was pretrained predominantly on English captions.
-
-\subsection{Web Interface and Per-Frame Actions}
-
-The frontend is built in Next.js/React and provides the following capabilities on each retrieved keyframe card:
-
-\begin{itemize}
-  \item \textbf{Video playback.} The keyframe is linked to its source video;
-        clicking opens a seekable video player positioned at the keyframe timestamp, allowing the team member to verify the surrounding context.
-
-  \item \textbf{Similarity search.} A ``find similar'' button encodes the current
-        keyframe and issues a new image-based query, effectively performing reverse image search within the corpus.
-
-  \item \textbf{Video summary.} A panel aggregates the OCR, ASR, and object
-        detection outputs for all keyframes of the same video, giving a rapid text-based overview of the video's content.
-
-  \item \textbf{CSV export (per frame).} Each frame card has a one-click button
-        that formats the frame's video identifier, frame number, and timestamp into a CSV row and appends it to the current answer sheet.
-
-  \item \textbf{Submit (final round).} A dedicated submit button for the final
-        round directly pushes the answer entry to the submission endpoint.
-\end{itemize}
-
-\paragraph{Answer export.}
-The answer-export page aggregates all selected entries, displays a preview table, and allows the team to review video identifiers, frame positions, and answer content before generating the final CSV file for upload to the competition's grading system.
-
-\subsection{Team Coordination and Competition Workflow}
-
-\paragraph{Parallel search phase.}
-At the start of each round, the question set is divided among team members - approximately 5--6 questions per person. Each member spends 30--60 minutes searching and annotating candidate answers independently. This parallel phase maximizes throughput across the full question set.
-
-\paragraph{Collective resolution phase.}
-After the initial parallel phase, the team convenes to address unresolved questions. Members share search strategies, cross-check candidate answers against the original question, and use the video-summary and context-verification features to adjudicate between close alternatives.
-
-\paragraph{Role specialization.}
-Beyond retrieval, each team member developed a role specialization over the competition rounds: prompt engineering (crafting effective descriptions for edge-case queries), answer verification (watching video clips to confirm temporal context), and system monitoring (ensuring the backend remained healthy under concurrent load).
+\subsection{System Interface}
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=0.9\linewidth]{figures/result.png}
+  \caption{Main retrieval interface: query input, model selector, modality tabs, and keyframe result grid.}
+  \label{fig:result}
+\end{figure}
+\begin{figure}[h!]
+  \centering
+  \includegraphics[width=0.9\linewidth]{figures/answer_export.png}
+  \caption{Answer export page with entry preview and CSV download.}
+  \label{fig:answer_export}
+\end{figure}

@@ -11,7 +11,7 @@
 \usepackage{lmodern}
 \usepackage{microtype}
 \usepackage{xcolor}
-\usepackage{amsmath,amssymb,amsthm}
+\usepackage{amsmath,amssymb}
 \usepackage{enumitem}
 \usepackage{fancyhdr}
 \usepackage{natbib}
@@ -33,12 +33,12 @@
 % ----- list / paragraph spacing -------------------------------------
 \setlist{itemsep=2pt,topsep=4pt}
 \setlength{\parindent}{0pt}
-\setlength{\parskip}{5pt}
+\setlength{\parskip}{4pt}
 
-% Make \paragraph behave like a run-in heading (standard article style)
+% ----- \paragraph as run-in heading ---------------------------------
 \makeatletter
 \renewcommand\paragraph{\@startsection{paragraph}{4}{\z@}%
-  {1.5ex \@plus .5ex \@minus .2ex}{-1em}%
+  {1ex \@plus .3ex \@minus .2ex}{-1em}%
   {\normalfont\normalsize\bfseries}}
 \makeatother
 
@@ -64,29 +64,20 @@
 % --- title page, abstract -------------------------------------------
 \input{parts/00_titlepage}
 
-% --- section 1 : system architecture --------------------------------
+% --- section 1 : architecture ---------------------------------------
 \input{parts/01_architecture}
 
 % --- section 2 : preprocessing, models, indexing -------------------
 \input{parts/02_preprocessing}
 
-% --- section 3 : re-ranking and score fusion ------------------------
+% --- section 3 : re-ranking -----------------------------------------
 \input{parts/03_reranking}
 
-% --- section 4 : querying & competition strategy --------------------
+% --- section 4 : querying, interface & workflow ---------------------
 \input{parts/04_querying}
 
-% --- section 5 : system interface -----------------------------------
-\input{parts/05_interface}
-
-% --- section 6 : representative case studies ------------------------
-% \input{parts/06_case_studies}
-
-% --- section 7 : distinctive contributions --------------------------
-\input{parts/07_contributions}
-
-% --- section 8 : resources used -------------------------------------
-\input{parts/08_resources}
+% --- section 5 : resources used -------------------------------------
+\input{parts/05_resources}
 
 % --- bibliography ---------------------------------------------------
 \bibliographystyle{plainnat}

@@ -3,20 +3,13 @@
 % -----------------------------------------------------------------------
 \section{System Architecture}
 
-The system is organized into two sequential pipelines: an \emph{offline preprocessing pipeline} that runs once over the entire video corpus, and an \emph{online retrieval pipeline} that responds to user queries in real time. The architecture below gives a high-level view.
-
-\paragraph{Offline preprocessing.}
-Given a collection of video files, the pipeline first segments each video into coherent scenes, then distills each scene into a small number of semantically diverse keyframes. Those keyframes are then processed in parallel by four specialized encoders - visual embedding, OCR, ASR, and object detection - each contributing a distinct searchable signal. All results are written to a self-hosted Milvus vector database together with structured metadata (video identifier, timestamp, frame path).
-
-\paragraph{Online retrieval and serving.}
-At query time, the FastAPI backend translates the user's input into one or more embedding queries and metadata filters, retrieves candidate keyframes from Milvus, applies a re-ranking step, and streams results to the browser. The Next.js frontend is served over a Cloudflare Tunnel and exposed at \texttt{aic.nvming.id.vn}, running on an Ubuntu server equipped with an RTX~5060~Ti GPU (16\,GB VRAM).
-
-\paragraph{Infrastructure summary.}
-Offline preprocessing was performed on an NVIDIA H100 GPU (80\,GB VRAM) to accommodate the large vision-language models. The live competition server uses the RTX~5060~Ti for real-time embedding of incoming queries. All heavyweight model weights reside on disk; only the query encoder is loaded into GPU memory during competition.
+The system runs in two stages. The \textbf{offline pipeline} ingests raw video, detects scene boundaries (PySceneDetect~\cite{pyscenedetect}), selects diverse keyframes, then encodes each frame through four modality branches: visual embedding, OCR, ASR, and object detection. All outputs are stored in a self-hosted Milvus vector database. The \textbf{online pipeline} encodes user queries, retrieves candidates from Milvus, re-ranks them, and presents results in a browser interface. Figure~\ref{fig:architecture} shows the overall design.
 
 \begin{figure}[h!]
   \centering
-  \includegraphics[width=0.7\linewidth]{figures/architecture.pdf}
-  \caption{System architecture overview.}
+  \includegraphics[width=0.9\linewidth]{figures/architecture.pdf}
+  \caption{System architecture. Top row: offline preprocessing. Bottom row: online retrieval.}
   \label{fig:architecture}
 \end{figure}
+
+\noindent\textbf{Infrastructure.} Offline preprocessing runs on an H100 (80\,GB VRAM). The live server uses an RTX~5060~Ti (16\,GB VRAM) running Ubuntu, exposed via Cloudflare Tunnel at \texttt{aic.nvming.id.vn}.

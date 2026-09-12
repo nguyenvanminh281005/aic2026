@@ -1,84 +1,36 @@
 % -----------------------------------------------------------------------
 %  Section 2 — Preprocessing, Models, and Indexing
 % -----------------------------------------------------------------------
-\section{Offline Preprocessing, Models, and Indexing}
+\section{Preprocessing, Models, and Indexing}
 
-\subsection{Scene Boundary Detection and Keyframe Selection}
-
-\paragraph{Scene detection.}
-The first step partitions each video into temporally coherent scenes using PySceneDetect~\cite{pyscenedetect}, which detects abrupt cuts and gradual transitions by monitoring frame-level content differences. Scene boundaries provide a natural unit of granularity: frames within a single scene share a common visual context, making intra-scene diversity the key criterion for keyframe selection.
-
-\paragraph{Diversity-driven keyframe selection.}
-Within each detected scene, frames are uniformly sampled at a fixed rate to form a pool of candidates. Each candidate frame is encoded by SigLIP2~\cite{siglip2} (\texttt{so400m-patch14-384}) to produce an $\ell_2$-normalized feature vector $z_t \in \mathbb{R}^d$. Keyframe selection then proceeds greedily: the first valid candidate is always retained, and a subsequent candidate at time $t$ is selected if and only if it is sufficiently dissimilar to the most recently selected keyframe:
+\subsection{Keyframe Selection}
+PySceneDetect~\cite{pyscenedetect} segments each video into scenes. Within each scene, candidate frames are sampled and encoded by SigLIP2~\cite{siglip2}. A greedy diversity rule retains a candidate at time $t$ only if:
 \begin{equation}
-  \operatorname{sim}(z_t,\,z_{\mathrm{last}})
-  = z_t^\top z_{\mathrm{last}} < \tau,
+  z_t^\top z_{\mathrm{last}} < \tau,
   \label{eq:keyframe}
 \end{equation}
-where $\tau \in (0,1)$ is a cosine-similarity threshold. Frames that exceed the threshold are discarded as near-duplicates. This greedy scheme is parameter-efficient, requires only a single forward pass per frame, and scales to large corpora without quadratic comparisons. In practice, it reduces keyframe count by 60--80\% compared to uniform sampling at the same rate while retaining visually distinct moments.
+where $z_t$ is the $\ell_2$-normalized SigLIP2 feature and $\tau$ is a cosine threshold. This reduces the keyframe count by 60--80\% versus uniform sampling while preserving visual diversity.
 
-\subsection{Visual Embedding and Semantic Indexing}
-
-Two vision-language models are used to embed keyframes into searchable vector spaces, providing complementary coverage of visual concepts.
-
-\paragraph{SigLIP2.}
-SigLIP2~\cite{siglip2} (\texttt{google/siglip2-so400m-patch14-384}) is trained with a sigmoid-normalized image--text contrastive objective on a diverse, multilingual corpus, resulting in embeddings that generalize across languages and visual domains. Both images and text queries are embedded into the same 1152-dimensional space, enabling direct cosine-similarity retrieval without a separate projection head.
-
-\paragraph{Qwen3-VL-Embedding-2B.}
-Qwen3-VL-Embedding-2B~\cite{qwenembedding} is a compact vision-language embedding model trained to align images and natural language descriptions at fine granularity. Its embeddings complement SigLIP2 by capturing richer compositional semantics, particularly for queries involving spatial relationships and fine-grained attributes.
-
-\paragraph{Indexing.}
-Each keyframe is encoded by both models independently, yielding two separate embedding vectors stored in dedicated Milvus collection fields. Milvus builds a Hierarchical Navigable Small World (HNSW) graph index~\cite{milvus} over each field using cosine distance as the similarity metric. At query time, the user selects which model to use for a given search; the corresponding query encoder produces an embedding of the same dimensionality, and an approximate nearest-neighbor search retrieves the top-$k$ candidates in sub-millisecond latency. For image-based queries, the reference image is passed directly through the selected image encoder and matched against the keyframe index in the same way.
-
-The retrieved ranked list from each model can be used independently or combined in the re-ranking stage described in Section~\ref{sec:rerank}.
-
-\subsection{Two-Stage OCR Pipeline with Vietnamese Fine-Tuning}
-\label{sec:ocr}
-
-On-screen text - titles, captions, banners, road signs, subtitles - provides a strong, unambiguous retrieval signal that pure vision models often miss. The OCR branch is designed to extract this signal reliably for Vietnamese content.
-
-\paragraph{Stage 1: Text region detection.}
-PaddleOCR's text detection model~\cite{paddleocr} processes each keyframe and predicts bounding boxes around all regions likely to contain text. The detector is applied at the original frame resolution to preserve small or low-contrast characters. Detected regions are cropped and passed to the recognition stage.
-
-\paragraph{Stage 2: Text recognition with fine-tuned Qwen3.5-9B.}
-Each cropped region is recognized by Qwen3.5-9B~\cite{qwenocr}, a large autoregressive language model extended with a vision encoder. Out of the box, general-purpose vision-language models tend to struggle with handwritten or stylized Vietnamese text due to the large number of diacritical marks and tone combinations in the Vietnamese script. To address this, the team fine-tuned Qwen3.5-9B on the \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}%
-{\texttt{5CD-AI/Viet-Handwriting-flash2}} dataset~\cite{dataset},
-which contains handwritten Vietnamese text samples across a variety of styles and writers.
-
-Fine-tuning was performed with Low-Rank Adaptation (LoRA)~\cite{lora} to limit the number of trainable parameters and preserve general capabilities:
+\subsection{Visual Embedding and Semantic Search}
+Each keyframe is encoded by two models stored in separate Milvus fields:
 \begin{itemize}
-  \item Rank: $r = 16$, scaling factor: $\alpha = 32$.
-  \item Target modules: query and value projection layers in the language decoder.
-  \item Vision encoder: frozen throughout training.
+  \item \textbf{SigLIP2}~\cite{siglip2} (\texttt{so400m-patch14-384}) — multilingual image-text embedding, 1152-d.
+  \item \textbf{Qwen3-VL-Embedding-2B}~\cite{qwenembedding} — captures fine-grained compositional semantics.
 \end{itemize}
-The resulting adapter adds fewer than 0.5\% new parameters relative to the base model while substantially improving recognition of Vietnamese diacritics. Recognized text strings are stored in Milvus alongside the keyframe vector, supporting exact and partial-match text search at retrieval time, the text insert to Milvus will be lower to easy search.
+At query time, the selected encoder embeds the query and Milvus performs approximate nearest-neighbor search with an HNSW index~\cite{milvus} using cosine distance. Image-based queries follow the same path with the reference image as input.
 
-\subsection{Automatic Speech Recognition (ASR) Integration}
+\subsection{Two-Stage OCR (Vietnamese)}
+\label{sec:ocr}
+\textbf{Stage 1 — Detection:} PaddleOCR~\cite{paddleocr} localizes text regions in each keyframe at full resolution. \textbf{Stage 2 — Recognition:} Cropped regions are passed to Qwen3.5-9B~\cite{qwenocr}, fine-tuned with LoRA~\cite{lora} ($r{=}16$, $\alpha{=}32$, decoder-only, vision frozen) on the \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{\texttt{5CD-AI/Viet-Handwriting-flash2}} dataset~\cite{dataset} for robust Vietnamese diacritic recognition. Extracted text is stored in Milvus and supports substring search at retrieval time.
+
+\subsection{ASR Alignment}
 \label{sec:asr}
-
-Speech is a dominant information channel in news broadcasts, interviews, and documentary footage - content types common in the AIC competition corpus. Rather than running a separate ASR model, the team leverages transcript files provided by the competition organizers.
-
-\paragraph{Temporal alignment.}
-Organizer transcripts supply word-level or segment-level timestamps. To associate speech content with specific keyframes, the team applies a symmetric temporal interpolation rule. Let frame $i$ be selected at time $t_i$, with the previous keyframe at $t_{i-1}$ and the next at $t_{i+1}$. The temporal window assigned to frame $i$ is:
+Competition organizers supply word-level transcripts. Each keyframe $i$ at time $t_i$ is assigned the transcript segments whose midpoints fall within:
 \[
-  \left[\,t_i - \frac{t_i - t_{i-1}}{2},\;\;
-         t_i + \frac{t_{i+1} - t_i}{2}\,\right].
+  \left[t_i - \tfrac{t_i - t_{i-1}}{2},\;\; t_i + \tfrac{t_{i+1} - t_i}{2}\right].
 \]
-All transcript segments whose midpoint falls within this window are concatenated and stored as the ASR text of keyframe $i$. This rule ensures that every speech segment is attributed to exactly one keyframe, without loss or duplication.
+This symmetric rule is lossless and parameter-free. The resulting text is stored as a searchable ASR field per keyframe.
 
-\paragraph{Retrieval.}
-Users may search by ASR content using keyword or phrase queries. The matched keyframe list is surfaced alongside visual and OCR results, giving team members an additional axis for locating target moments in long videos.
-
-\subsection{Object Detection and Structured Description}
+\subsection{Object Detection}
 \label{sec:obj}
-
-Many competition queries describe scenes in terms of the objects or people visible - ``a man and two dogs by a lake,'' ``three cars on a highway,'' etc. To support such queries without relying solely on vision-language model generalization, the team runs YOLOv8~\cite{yolov8} on every keyframe to produce structured object inventories.
-
-\paragraph{Detection.}
-YOLOv8 detects and classifies all objects in a keyframe above a confidence threshold. Detections are grouped by class label, and duplicate counts are aggregated. For example, if the detector finds five \texttt{person} bounding boxes and two \texttt{dog} bounding boxes, the output is the natural-language description:
-\begin{center}
-  \texttt{5 person, 2 dog}
-\end{center}
-
-\paragraph{Indexing.}
-These natural-language object descriptions are stored as a text field in Milvus. At retrieval time, users can filter or keyword-search over this field, enabling queries such as ``at least 3 people'' or ``motorcycle'' that are difficult to express as embedding queries. The structured format also allows simple numerical comparisons over object counts.
+YOLOv8~\cite{yolov8} runs on each keyframe; detections are aggregated per class into a natural-language string (e.g., \texttt{3 person, 2 dog}). This field supports keyword and count-based queries for object-composition descriptions.

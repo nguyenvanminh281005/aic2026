@@ -1,24 +1,11 @@
 % -----------------------------------------------------------------------
-%  Section 3 — Result Re-Ranking and Score Fusion
+%  Section 3 — Re-Ranking and Score Fusion
 % -----------------------------------------------------------------------
-\section{Result Re-Ranking and Score Fusion}
+\section{Re-Ranking and Score Fusion}
 \label{sec:rerank}
 
-When a query is issued, each embedding index returns an independent ranked list of candidate keyframes together with cosine similarity scores. Rather than selecting results from a single model, the system fuses scores from SigLIP2 and Qwen3-VL-Embedding-2B to produce a unified ranking.
-
-\paragraph{Score normalization.}
-Raw cosine similarities from different models are not directly comparable because the score distributions differ in scale and spread. For each model $m$, scores in the result set are min-max normalized to $[0,1]$:
+Each embedding index returns a ranked list with cosine similarity scores. Scores from SigLIP2 and Qwen3-VL are min-max normalized to $[0,1]$ then fused:
 \[
-  \hat{s}_m(i) = \frac{s_m(i) - \min_j s_m(j)}{\max_j s_m(j) - \min_j s_m(j)}.
+  S(i) = \lambda\,\hat{s}_{\text{SigLIP2}}(i) + (1-\lambda)\,\hat{s}_{\text{Qwen3-VL}}(i).
 \]
-
-\paragraph{Fusion.}
-The final re-ranked score is a weighted sum of the normalized scores:
-\[
-  S(i) = \lambda\,\hat{s}_{\text{SigLIP2}}(i)
-        + (1-\lambda)\,\hat{s}_{\text{Qwen3-VL}}(i),
-\]
-where $\lambda \in [0,1]$ is a mixing coefficient that can be adjusted by the user at query time. During the competition, $\lambda = 0.5$ (equal weight) was used as the default, with manual adjustment when one modality appeared more relevant to the query.
-
-\paragraph{OCR, ASR, and object-detection candidates.}
-Candidates retrieved by text-based branches (OCR lookup, ASR search, object keyword search) are inserted at the top of the final list when the user issues a text-specific query, bypassing the embedding re-ranking step. This gives precedence to exact or near-exact text matches while still allowing the semantic results to appear below. In practice, team members regularly switched between modalities mid-session depending on the query type.
+The default is $\lambda{=}0.5$; members adjust it per query when one model clearly fits better. Candidates from text-based branches (OCR, ASR, object keyword) bypass re-ranking and are surfaced at the top of the result list when the query targets on-screen text, speech, or objects.
