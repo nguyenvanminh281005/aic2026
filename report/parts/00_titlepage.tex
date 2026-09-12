@@ -1,0 +1,29 @@
+% -----------------------------------------------------------------------
+%  Title / header / abstract
+% -----------------------------------------------------------------------
+\fancyhead[L]{\small\sffamily Peakleball | AI Challenge Ho Chi Minh City 2026}
+\fancyhead[R]{\small\sffamily Technical Report --- Preliminary Round}
+\fancyfoot[L]{\footnotesize\color{muted}Technical Report, Preliminary Round --- AI Challenge Ho Chi Minh City 2026}
+\fancyfoot[R]{\small\thepage/4}
+
+\begin{center}
+{\LARGE\sffamily\bfseries\color{accent} VIDEO RETRIEVAL SYSTEM\\[3pt]
+COMBINING VISUAL SEMANTICS AND OCR}\par
+{\normalsize Technical Report, Preliminary Round --- AI Challenge Ho Chi Minh City 2026}\par
+\textbf{Team Peakleball}\par
+{\small Phan Nhat Tan $\cdot$ Nguyen Van Minh $\cdot$ Nguyen Dinh Thien Quang\\
+Hoang Duc Dung $\cdot$ Nguyen Van Hong Thai\\
+University of Information Technology, Vietnam National University Ho Chi Minh City}
+\end{center}
+
+\textbf{Abstract.}
+Team Peakleball (AIC2026-205) has developed a system for searching video footage from
+natural language descriptions, in-frame text content, and reference images.
+The system detects scene boundaries using PySceneDetect, selects keyframes based on
+feature dissimilarity computed with SigLIP2, and indexes visual features using SigLIP2
+and Qwen3-VL-Embedding-2B.
+The OCR branch combines PaddleOCR text detection with Qwen3.5-9B fine-tuned via LoRA
+for Vietnamese text recognition.
+A web interface supports retrieval, video inspection, and CSV export for answer submission.
+This report describes the components confirmed as used during the preliminary rounds held
+on 21 August, 28 August, and 4 September 2026.

@@ -1,0 +1,48 @@
+% -----------------------------------------------------------------------
+%  Section 2 — Preprocessing, Models, and Indexing
+% -----------------------------------------------------------------------
+\newpage
+\section{Preprocessing, Models, and Indexing}
+
+\subsection{Scene-Aware Keyframe Selection}
+PySceneDetect~\cite{pyscenedetect} identifies scene transitions based on visual content changes.
+Within each scene, candidate frames are sampled and encoded with SigLIP2.
+The first valid frame is retained; each subsequent frame is compared with the most recently
+selected keyframe. For normalized feature vector $z_t$, the selection criterion is:
+\[
+  \operatorname{cos}(z_t,\,z_{\mathrm{last}})
+  = z_t^\top z_{\mathrm{last}} < \tau.
+\]
+When the condition holds, the candidate becomes the new keyframe.
+This approach reduces storage of near-duplicate frames while preserving visually distinct
+moments within a scene.
+
+\subsection{Image Representation and Semantic Search}
+The system uses SigLIP2~\cite{siglip2} (\texttt{so400m-patch14-384}) and
+Qwen3-VL-Embedding-2B~\cite{qwenvl}.
+Each keyframe is encoded by both models and stored in its respective index field.
+At query time, the selected model encodes the query and the cosine similarity
+\[
+  s(q,i) = \frac{e_q^\top e_i}{\lVert e_q \rVert_2\,\lVert e_i \rVert_2}
+\]
+is computed against the indexed image vectors.
+Milvus builds an HNSW index~\cite{milvus} with cosine distance to retrieve
+the nearest candidates efficiently.
+For image queries, the reference image is encoded and matched against the same index.
+
+\subsection{Two-Stage OCR with Fine-Tuned Qwen3.5-9B}
+The OCR branch separates \emph{text localization} from \emph{text recognition}.
+PaddleOCR's detection model~\cite{paddleocr} locates text regions in each keyframe.
+Cropped regions are passed to Qwen3.5-9B~\cite{qwenocr} for recognition;
+the resulting text is stored alongside the keyframe for retrieval.
+
+The team fine-tuned Qwen3.5-9B on the
+\href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}%
+{\textit{5CD-AI/Viet-Handwriting-flash2}} dataset~\cite{dataset}
+for Vietnamese OCR.
+Fine-tuning used LoRA~\cite{lora} with the vision encoder frozen.
+The adapter configuration has rank $r=16$, scaling factor $\alpha=32$,
+and targets modules in the language decoder.
+
+The pipeline exploits the specialized text detector for precise region localization
+and the fine-tuned language model for Vietnamese text recognition.

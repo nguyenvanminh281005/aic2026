@@ -1,0 +1,41 @@
+% -----------------------------------------------------------------------
+%  Section 1 — System Architecture
+% -----------------------------------------------------------------------
+\section{System Architecture}
+The system is divided into two stages: offline video preprocessing and interactive retrieval.
+The first stage produces keyframes, feature vectors, and OCR text; the second stage
+accepts queries, retrieves candidates, and helps team members confirm answers.
+
+\begin{center}
+\begin{tikzpicture}[
+  node distance=5mm,
+  box/.style={draw=accent!65,fill=accent!4,rounded corners=2pt,align=center,
+              font=\small,minimum height=10mm,text width=36mm},
+  arr/.style={-{Latex[length=2mm]},thick,accent}]
+\node[box] (v) {Input Video};
+\node[box,right=of v] (k) {PySceneDetect\\Keyframe selection: SigLIP2};
+\node[box,right=of k] (e) {Image vectors\\Paddle + Qwen OCR};
+\node[box,right=of e] (db) {Milvus\\Index \& metadata};
+\draw[arr] (v)--(k); \draw[arr] (k)--(e); \draw[arr] (e)--(db);
+\node[box,below=8mm of v] (q) {Text query\\or reference image};
+\node[box,right=of q] (s) {FastAPI\\Candidate retrieval};
+\node[box,right=of s] (ui) {Next.js Web UI\\Browse \& select results};
+\node[box,right=of ui] (csv) {Export CSV\\Upload for grading};
+\draw[arr] (q)--(s); \draw[arr] (s)--(ui); \draw[arr] (ui)--(csv);
+\draw[arr] (db.south)--++(0,-3mm)-|(s.north);
+\end{tikzpicture}
+\end{center}
+
+\textbf{Storage and serving.}
+The FastAPI backend connects to Milvus for vector queries and metadata lookups.
+The Next.js/React frontend provides a browser-based interface.
+Video metadata, timestamps, and keyframe paths link retrieved results back to the original footage.
+
+\textbf{Infrastructure.}
+The team used an H100 GPU with 80\,GB VRAM for preprocessing; the live competition system
+runs on an RTX 5060 with 16\,GB VRAM, as specified in the team's hardware declaration.
+
+\textbf{Solution rationale.}
+Semantic search handles scene and action descriptions, while the OCR branch adds
+textual signals from on-screen text.
+Team members act as verifiers who refine queries and make the final answer decisions.

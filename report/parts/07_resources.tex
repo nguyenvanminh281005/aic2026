@@ -1,0 +1,16 @@
+% -----------------------------------------------------------------------
+%  Section 7 — Resources Used  (unnumbered)
+% -----------------------------------------------------------------------
+\section*{Resources Used}
+{\footnotesize
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Resource             & Identifier / Source \\
+\midrule
+SigLIP2              & \texttt{google/siglip2-so400m-patch14-384} \\
+Qwen embedding       & \texttt{Qwen/Qwen3-VL-Embedding-2B} \\
+OCR base model       & \texttt{unsloth/Qwen3.5-9B}; LoRA adapter trained by team \\
+Fine-tuning dataset  & \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{5CD-AI/Viet-Handwriting-flash2 (Hugging Face)} \\
+System tools         & PySceneDetect, PaddleOCR, Milvus, FastAPI, Next.js/React \\
+\bottomrule
+\end{tabularx}}
