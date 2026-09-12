@@ -41,10 +41,16 @@ def range_requests_response(request: Request, file_path: str, media_type: str = 
         return StreamingResponse(file_iterator(), headers=headers, media_type=media_type)
         
     try:
-        range_str = range_header.replace("bytes=", "")
+        range_str = range_header.replace("bytes=", "").strip()
         start_str, end_str = range_str.split("-")
-        start = int(start_str) if start_str else 0
-        end = int(end_str) if end_str else file_size - 1
+        if start_str == "":
+            # Suffix range, e.g. "bytes=-500000" means "the last 500000 bytes".
+            suffix_length = int(end_str)
+            start = max(0, file_size - suffix_length)
+            end = file_size - 1
+        else:
+            start = int(start_str)
+            end = int(end_str) if end_str else file_size - 1
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid range header")
         

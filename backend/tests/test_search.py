@@ -69,6 +69,10 @@ class SearchResultTest(unittest.TestCase):
         self.assertEqual(results[0]["frame_id"], "L30_V015_frame_006558")
         self.assertEqual(results[0]["video_id"], "L30_V015")
         self.assertEqual(results[0]["frame_idx"], 6558)
+        self.assertEqual(
+            results[0]["image_url"],
+            "/video-frame/L30_V015/6558",
+        )
         self.assertAlmostEqual(results[0]["timestamp"], 218.6)
         self.assertAlmostEqual(results[0]["end_time"], 220.1)
         self.assertAlmostEqual(results[0]["score"], 0.875)

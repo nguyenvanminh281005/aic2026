@@ -15,9 +15,9 @@ export CUDA_VISIBLE_DEVICES=4
 ROOT=/data/home/xdep/jupyterhub/users/tanpn/notebook/AIC2026
 PYTHON=/xserver/xapps/conda-envs/tanpn-py310-paddle/bin/python
 
-VIDEO_DIR="$ROOT/data/data_AIC2026/Videos_L22_a"
-OUTPUT_DIR="$ROOT/data/output/L22_a/keyframes_siglip"
-PARQUET_DIR="$ROOT/data/output/L22_a/parquet_files"
+VIDEO_DIR="$ROOT/data/data_AIC2026/Videos_L21_a"
+OUTPUT_DIR="$ROOT/data/output/L21_a/keyframes_siglip"
+PARQUET_DIR="$ROOT/data/output/L21_a/parquet_files"
 
 CACHE=/data/home/xdep/jupyterhub/users/data/cache
 OCR_MODEL=/data/home/xdep/jupyterhub/users/nam/ocr_v2/data/finetune/qwen3.5_9B_r_16_alpha_32_aio/lora_adapter
@@ -32,8 +32,8 @@ OCR_DETECTOR_BATCH_SIZE=16
 
 LOG_DIR="$ROOT/aic2026/debug_log"
 RUN_ID=$(date +%Y%m%d_%H%M%S)
-LOG_FILE="$LOG_DIR/prepare_L22_a_${RUN_ID}.log"
-PID_FILE="$LOG_DIR/prepare_L22_a_${RUN_ID}.pid"
+LOG_FILE="$LOG_DIR/prepare_L21_a_${RUN_ID}.log"
+PID_FILE="$LOG_DIR/prepare_L21_a_${RUN_ID}.pid"
 
 
 test -x "$PYTHON" || { echo "Python environment not found: $PYTHON"; exit 1; }
@@ -111,7 +111,7 @@ nohup "$PYTHON" -u backend/scripts/prepare_data.py \
 
 echo $! > "$PID_FILE"
 
-echo "Started L22_a pipeline"
+echo "Started L21_a pipeline"
 echo "OCR detector: $USE_OCR_DETECTOR ($OCR_MODE)"
 echo "PID: $(cat "$PID_FILE")"
 echo "Log: $LOG_FILE"

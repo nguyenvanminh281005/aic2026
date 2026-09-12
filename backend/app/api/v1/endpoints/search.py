@@ -151,7 +151,7 @@ def build_frame_result(hit: dict, score: float) -> dict:
         "timestamp": float(hit.get("start_time", 0.0)),
         "start_time": float(hit.get("start_time", 0.0)),
         "end_time": float(hit.get("end_time", 0.0)),
-        "image_url": f"/frames/{shot_id}",
+        "image_url": f"/video-frame/{video_id}/{int(frame_idx)}",
         "score": float(score),
         "ocr_text": hit.get("ocr_text", ""),
         "asr_text": hit.get("asr_text", ""),
