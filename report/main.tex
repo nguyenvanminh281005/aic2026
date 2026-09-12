@@ -1,0 +1,154 @@
+% !TeX program = xelatex
+% Bản thảo: bổ sung ảnh giao diện và tình huống thực tế trước khi nộp.
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=18mm,top=17mm,bottom=18mm]{geometry}
+\usepackage{fontspec}
+\setmainfont{Noto Serif}
+\setsansfont{Noto Sans}
+\usepackage[vietnamese]{babel}
+\usepackage{amsmath,booktabs,tabularx,graphicx,xcolor,tikz,fancyhdr}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{titlesec}
+\usepackage[unicode,colorlinks=true,urlcolor=blue!50!black,linkcolor=black]{hyperref}
+\definecolor{accent}{HTML}{174C70}
+\definecolor{muted}{HTML}{65737E}
+\titleformat{\section}{\large\sffamily\bfseries\color{accent}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{9pt}{5pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{3em} % Tránh tràn dòng khi thêm trích dẫn.
+\renewcommand{\arraystretch}{1.12}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\sffamily Peakleball | AI Challenge TP.HCM 2026}
+\fancyhead[R]{\small\sffamily Báo cáo kỹ thuật vòng sơ tuyển}
+\fancyfoot[L]{\footnotesize\color{muted}Báo cáo kỹ thuật vòng sơ tuyển — AI Challenge TP.HCM 2026}
+\fancyfoot[R]{\small\thepage/4}
+\setlength{\headheight}{15pt}
+\newcommand{\placeholder}[2]{\par\begingroup\setlength{\fboxsep}{7pt}\color{muted}\fbox{\parbox[c][#1][c]{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{\centering\small #2}}\endgroup\par}
+\begin{document}
+\begin{center}
+{\LARGE\sffamily\bfseries\color{accent} HỆ THỐNG TRUY XUẤT VIDEO\\[3pt] KẾT HỢP NGỮ NGHĨA THỊ GIÁC VÀ OCR}\par
+{\normalsize Báo cáo kỹ thuật vòng sơ tuyển — AI Challenge TP.HCM 2026}\par
+\textbf{Đội Peakleball}\par
+{\small Phan Nhật Tân · Nguyễn Văn Minh · Nguyễn Đình Thiên Quang\\Hoàng Đức Dũng · Nguyễn Văn Hồng Thái\\Trường Đại học Công nghệ Thông tin, ĐHQG-HCM}
+\end{center}
+\textbf{Tóm tắt.} Đội Peakleball xây dựng hệ thống hỗ trợ tìm kiếm video từ mô tả ngôn ngữ, nội dung chữ trong ảnh và ảnh tham chiếu. Hệ thống tách cảnh bằng PySceneDetect, lựa chọn keyframe theo độ khác biệt đặc trưng SigLIP2, sau đó indexing bằng SigLIP2 và Qwen3-VL-Embedding-2B. Nhánh OCR kết hợp Text Detection của Paddle với Qwen3.5-9B được đội finetune LoRA cho nhận dạng chữ tiếng Việt. Giao diện web hỗ trợ tìm kiếm, kiểm tra video và xuất CSV để nộp đáp án. Báo cáo mô tả các thành phần đội xác nhận đã sử dụng trong vòng sơ tuyển ngày 21/8, 28/8 và 04/9/2026.
+
+\section{Kiến trúc tổng thể}
+Hệ thống chia thành hai giai đoạn: tiền xử lý dữ liệu video và truy xuất tương tác. Giai đoạn đầu tạo keyframe, vector đặc trưng và văn bản OCR; giai đoạn sau nhận truy vấn, lấy các ứng viên phù hợp và hỗ trợ thành viên xác nhận đáp án.
+\begin{center}
+\begin{tikzpicture}[node distance=5mm,box/.style={draw=accent!65,fill=accent!4,rounded corners=2pt,align=center,font=\small,minimum height=10mm,text width=36mm},arr/.style={-{Latex[length=2mm]},thick,accent}]
+\node[box] (v) {Video đầu vào};
+\node[box,right=of v] (k) {PySceneDetect\\Chọn keyframe: SigLIP2};
+\node[box,right=of k] (e) {Vector ảnh\\Paddle + Qwen OCR};
+\node[box,right=of e] (db) {Milvus\\Index và metadata};
+\draw[arr] (v)--(k);\draw[arr] (k)--(e);\draw[arr] (e)--(db);
+\node[box,below=8mm of v] (q) {Truy vấn văn bản\\hoặc ảnh tham chiếu};
+\node[box,right=of q] (s) {FastAPI\\Tìm kiếm ứng viên};
+\node[box,right=of s] (ui) {Web Next.js\\Xem và chọn kết quả};
+\node[box,right=of ui] (csv) {Xuất CSV\\Đội tải lên chấm thi};
+\draw[arr] (q)--(s);\draw[arr] (s)--(ui);\draw[arr] (ui)--(csv);
+\draw[arr] (db.south)--++(0,-3mm)-|(s.north);
+\end{tikzpicture}
+\end{center}
+\textbf{Lưu trữ và phục vụ.} Backend FastAPI kết nối Milvus để truy vấn vector và dữ liệu văn bản. Frontend Next.js/React cung cấp giao diện thao tác trên trình duyệt. Thông tin video, vị trí thời gian và keyframe liên kết kết quả tìm kiếm với nội dung gốc
+
+\textbf{Hạ tầng.} Đội sử dụng GPU H100 với 80\,GB VRAM cho tiền xử lý; máy host hệ thống sử dụng GPU 5060 với 16\,GB VRAM theo cấu hình đội cung cấp. 
+
+\textbf{Định hướng giải pháp.} Tìm kiếm ngữ nghĩa hỗ trợ mô tả cảnh và hành động, còn OCR bổ sung tín hiệu chữ viết xuất hiện trong video. Thành viên đội thi đóng vai trò kiểm tra nội dung, tinh chỉnh truy vấn và quyết định đáp án cuối cùng.
+
+\newpage
+\section{Tiền xử lý, mô hình và lập chỉ mục}
+\subsection{Chọn keyframe theo cảnh và độ đa dạng thị giác}
+PySceneDetect~\cite{pyscenedetect} xác định chuyển cảnh dựa trên thay đổi nội dung hình ảnh. Trong mỗi cảnh, hệ thống lấy mẫu các frame ứng viên và mã hóa chúng bằng SigLIP2. Frame hợp lệ đầu tiên được giữ lại; mỗi frame tiếp theo được so sánh với keyframe vừa chọn. Với vector đã chuẩn hóa $z_t$, quy tắc chọn là:
+\[
+\operatorname{cos}(z_t,z_{\mathrm{last}})=z_t^\top z_{\mathrm{last}}<\tau.
+\]
+Khi điều kiện thỏa mãn, frame ứng viên trở thành keyframe mới. Cách làm này hướng đến giảm lưu trữ các ảnh gần trùng nhau, đồng thời giữ các thay đổi thị giác bên trong một cảnh. 
+
+\subsection{Biểu diễn ảnh và tìm kiếm ngữ nghĩa}
+Hệ thống sử dụng SigLIP2~\cite{siglip2} (so400m-patch14-384) và Qwen3-VL-Embedding-2B~\cite{qwenembedding}. Mỗi keyframe được biểu diễn bằng vector theo từng mô hình và lưu trong trường chỉ mục tương ứng. Khi tìm kiếm, hệ thống mã hóa truy vấn bằng mô hình được chọn rồi so sánh với các vector ảnh cùng không gian đặc trưng:
+\[
+ s(q,i)=\frac{e_q^\top e_i}{\lVert e_q\rVert_2\lVert e_i\rVert_2}.
+\]
+Milvus sử dụng chỉ mục HNSW~\cite{milvus} với độ đo cosine để lấy các ứng viên gần truy vấn. Hai mô hình là hai lựa chọn truy xuất. Với truy vấn bằng ảnh, hệ thống mã hóa ảnh tham chiếu rồi tìm các keyframe có biểu diễn gần nhất trong chỉ mục tương ứng.
+
+\subsection{OCR hai giai đoạn và tinh chỉnh Qwen3.5-9B}
+Nhánh OCR tách nhiệm vụ \emph{định vị chữ} và \emph{đọc chữ}. Bộ text detection của Paddle~\cite{paddleocr} xác định các vùng văn bản trên keyframe. Các vùng được cắt để chuyển đến Qwen3.5-9B~\cite{qwenocr} nhận dạng; văn bản đầu ra được gắn với keyframe để phục vụ truy xuất.
+
+Đội tinh chỉnh Qwen3.5-9B trên bộ dữ liệu \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{\textit{5CD-AI/Viet-Handwriting-flash2}}~\cite{dataset} cho tác vụ OCR. Quá trình tinh chỉnh dùng LoRA~\cite{lora} và đóng băng phần thị giác. Cấu hình adapter lưu trong project có hạng $r=16$, hệ số $\alpha=32$; các mô-đun đích thuộc phần ngôn ngữ.
+
+Mục tiêu của quy trình là khai thác bộ text detection chuyên biệt để định vị vùng chữ, kết hợp mô hình đã thích nghi với nhận dạng chữ tiếng Việt để đọc nội dung. 
+
+\newpage
+\section{Truy vấn, tương tác và chiến lược làm bài}
+\subsection{Viết lại truy vấn và duyệt kết quả}
+Hệ thống cho phép nhập truy vấn bằng tiếng Việt hoặc tiếng Anh. Trong quá trình thi, thành viên thường đưa mô tả tiếng Việt cho Gemini viết lại truy vấn rồi đưa nội dung đó vào ô tìm kiếm. 
+
+Truy vấn văn bản được ánh xạ sang không gian đặc trưng của mô hình được chọn. Giao diện trả về các keyframe ứng viên để người dùng đối chiếu mô tả và mở video kiểm tra ngữ cảnh. Tìm kiếm bằng ảnh hoặc ảnh tương tự cung cấp thêm một cách truy xuất khi đã có ảnh tham chiếu phù hợp.
+
+Nhánh tra cứu OCR lọc văn bản có chứa chuỗi truy vấn ocr. Tín hiệu chữ giúp thu hẹp việc kiểm tra khi truy vấn liên quan đến nội dung văn bản xuất hiện trên hình.
+
+\subsection{Phối hợp trong đội và xuất đáp án}
+Ở giai đoạn đầu, mỗi thành viên phụ trách khoảng 5--6 câu, đọc đề và tìm kiếm trong khoảng 30--60 phút. Sau khoảng thời gian này, đội cùng giải quyết các câu còn lại. Cách phân chia này cho phép tìm kiếm đồng thời nhiều câu rồi tập trung thảo luận đối với những câu chưa xác định được đáp án.
+
+Sau khi lựa chọn kết quả, giao diện web hỗ trợ tạo và xuất file CSV tự động để đội tải lên hệ thống chấm thi. Trang xuất CSV trong mã nguồn có phần cấu hình đáp án và xem trước các dòng dữ liệu. Việc quyết định video, vị trí frame và nội dung trả lời vẫn do thành viên kiểm tra trước khi nộp.
+
+\section{Giao diện hệ thống}
+% Thay các khung dưới đây bằng \includegraphics khi có screenshots thực tế.
+\placeholder{36mm}{Ảnh giao diện 1 — Chờ bổ sung\\Nhập truy vấn, chọn mô hình và duyệt kết quả tìm kiếm}
+\placeholder{36mm}{Ảnh giao diện 2 — Chờ bổ sung\\Kiểm tra video/keyframe và xuất CSV nộp đáp án}
+
+\newpage
+\section{Phân tích tình huống truy vấn tiêu biểu}
+% Cố ý để trống theo yêu cầu; không tạo truy vấn hoặc kết quả thi giả định.
+\placeholder{43mm}{Tình huống 1 — Chờ đội cung cấp}
+\placeholder{43mm}{Tình huống 2 — Chờ đội cung cấp}
+
+\section{Đặc điểm riêng}
+\textbf{Đóng góp của đội.} Trọng tâm phát triển là quy trình OCR kết hợp phát hiện vùng chữ và nhận dạng bằng Qwen3.5-9B đã tinh chỉnh, cùng việc tích hợp các thành phần thành một hệ thống tìm kiếm phục vụ thi. Việc chọn keyframe theo cảnh và độ đa dạng thị giác, lập chỉ mục riêng cho hai mô hình, liên kết kết quả với video và xuất CSV tạo nên quy trình từ chuẩn bị dữ liệu đến lựa chọn đáp án.
+
+\section*{Tài nguyên sử dụng}
+{\footnotesize
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Tài nguyên & Định danh / nguồn\\
+\midrule
+SigLIP2 & \texttt{google/siglip2-so400m-patch14-384}\\
+Qwen embedding & \texttt{Qwen/Qwen3-VL-Embedding-2B}\\
+Mô hình nền OCR & \texttt{unsloth/Qwen3.5-9B}; adapter LoRA do đội huấn luyện\\
+Dữ liệu tinh chỉnh & \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{5CD-AI/Viet-Handwriting-flash2 (Hugging Face)}\\
+Công cụ hệ thống & PySceneDetect, PaddleOCR, Milvus, FastAPI, Next.js/React\\
+\bottomrule
+\end{tabularx}}
+
+% Tài liệu tham khảo bổ sung; giữ nguyên toàn bộ nội dung phía trên.
+\begingroup
+\footnotesize
+\renewcommand{\refname}{Tài liệu tham khảo}
+\begin{thebibliography}{9}
+\setlength{\itemsep}{0pt}
+\setlength{\parskip}{0pt}
+\bibitem{siglip2}
+M. Tschannen và cộng sự (2025).
+\href{https://arxiv.org/abs/2502.14786}{\emph{SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic Understanding, Localization, and Dense Features}}.
+Trang mô hình: \href{https://huggingface.co/google/siglip2-so400m-patch14-384}{google/siglip2-so400m-patch14-384}.
+\bibitem{qwenembedding}
+Qwen Team. \href{https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B}{\emph{Qwen3-VL-Embedding-2B}}. Model card, Hugging Face.
+\bibitem{qwenocr}
+Qwen Team. \href{https://huggingface.co/Qwen/Qwen3.5-9B}{\emph{Qwen3.5-9B}}. Model card; bản phân phối sử dụng: \href{https://huggingface.co/unsloth/Qwen3.5-9B}{unsloth/Qwen3.5-9B}.
+\bibitem{dataset}
+5CD-AI. \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{\emph{Viet-Handwriting-flash2}}. Bộ dữ liệu, Hugging Face.
+\bibitem{lora}
+E. J. Hu và cộng sự (2021). \href{https://arxiv.org/abs/2106.09685}{\emph{LoRA: Low-Rank Adaptation of Large Language Models}}. arXiv:2106.09685.
+\bibitem{paddleocr}
+PaddlePaddle. \href{https://github.com/PaddlePaddle/PaddleOCR}{\emph{PaddleOCR}}. Kho mã nguồn chính thức.
+\bibitem{pyscenedetect}
+PySceneDetect. \href{https://www.scenedetect.com/docs/latest/}{\emph{PySceneDetect Documentation}}. Tài liệu chính thức.
+\bibitem{milvus}
+Milvus. \href{https://milvus.io/docs/hnsw.md}{\emph{HNSW — Milvus Documentation}}. Tài liệu chỉ mục tìm kiếm vector.
+\end{thebibliography}
+\endgroup
+\end{document}
