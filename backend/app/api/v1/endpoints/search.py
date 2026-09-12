@@ -213,7 +213,7 @@ async def build_frame_result(hit: dict, score: float) -> dict:
         "timestamp": timestamp,
         "start_time": timestamp,
         "end_time": timestamp,
-        "image_url": f"/frames/{shot_id}",
+        "image_url": f"/video-frame/{video_id}/{int(frame_idx)}",
         "score": float(score),
         "ocr_text": hit.get("ocr_text", ""),
         "asr_text": hit.get("asr_text", ""),

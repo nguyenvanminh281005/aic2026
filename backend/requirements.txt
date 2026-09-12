@@ -20,6 +20,7 @@ qwen-vl-utils
 sentencepiece
 safetensors
 python-multipart
+requests
 loguru
 python-dotenv
 
