@@ -1,0 +1,23 @@
+% -----------------------------------------------------------------------
+%  Section 8 — Resources Used  (unnumbered)
+% -----------------------------------------------------------------------
+\section*{Resources Used}
+{\footnotesize
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Resource                 & Identifier / Source \\
+\midrule
+Visual encoder (primary) & \texttt{google/siglip2-so400m-patch14-384}~\cite{siglip2} \\
+Visual encoder (secondary) & \texttt{Qwen/Qwen3-VL-Embedding-2B}~\cite{qwenembedding} \\
+OCR recognition model    & \texttt{unsloth/Qwen3.5-9B}~\cite{qwenocr}; LoRA adapter trained by team \\
+OCR detection model      & PaddleOCR text detection~\cite{paddleocr} \\
+Vietnamese OCR dataset   & \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}{\texttt{5CD-AI/Viet-Handwriting-flash2}}~\cite{dataset} \\
+Object detector          & YOLOv8~\cite{yolov8} \\
+ASR transcripts          & Provided by AIC 2026 organizers \\
+Scene detection          & PySceneDetect~\cite{pyscenedetect} \\
+Vector database          & Milvus (self-hosted, HNSW index)~\cite{milvus} \\
+Backend framework        & FastAPI \\
+Frontend framework       & Next.js~13 \\
+Hosting                  & Ubuntu server, RTX~5060~Ti 16\,GB; Cloudflare Tunnel \\
+\bottomrule
+\end{tabularx}}

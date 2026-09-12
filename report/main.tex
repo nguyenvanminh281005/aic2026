@@ -16,6 +16,7 @@
 \usepackage{fancyhdr}
 \usepackage{natbib}
 \usepackage{hyperref}
+\usepackage{graphicx}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning}
 \usepackage{tabularx}
@@ -33,6 +34,13 @@
 \setlist{itemsep=2pt,topsep=4pt}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{5pt}
+
+% Make \paragraph behave like a run-in heading (standard article style)
+\makeatletter
+\renewcommand\paragraph{\@startsection{paragraph}{4}{\z@}%
+  {1.5ex \@plus .5ex \@minus .2ex}{-1em}%
+  {\normalfont\normalsize\bfseries}}
+\makeatother
 
 % ----- custom commands ----------------------------------------------
 \newcommand{\placeholder}[2]{%
@@ -56,26 +64,29 @@
 % --- title page, abstract -------------------------------------------
 \input{parts/00_titlepage}
 
-% --- section 1 : architecture ---------------------------------------
+% --- section 1 : system architecture --------------------------------
 \input{parts/01_architecture}
 
 % --- section 2 : preprocessing, models, indexing -------------------
 \input{parts/02_preprocessing}
 
-% --- section 3 : querying & strategy --------------------------------
-\input{parts/03_querying}
+% --- section 3 : re-ranking and score fusion ------------------------
+\input{parts/03_reranking}
 
-% --- section 4 : system interface -----------------------------------
-\input{parts/04_interface}
+% --- section 4 : querying & competition strategy --------------------
+\input{parts/04_querying}
 
-% --- section 5 : case studies ---------------------------------------
-\input{parts/05_case_studies}
+% --- section 5 : system interface -----------------------------------
+\input{parts/05_interface}
 
-% --- section 6 : distinctive contributions --------------------------
-\input{parts/06_contributions}
+% --- section 6 : representative case studies ------------------------
+% \input{parts/06_case_studies}
 
-% --- section 7 : resources used -------------------------------------
-\input{parts/07_resources}
+% --- section 7 : distinctive contributions --------------------------
+\input{parts/07_contributions}
+
+% --- section 8 : resources used -------------------------------------
+\input{parts/08_resources}
 
 % --- bibliography ---------------------------------------------------
 \bibliographystyle{plainnat}

@@ -1,0 +1,11 @@
+- system backend
+- frame detection using pyscene detect than using siglip to extract more frame have valuable, using that keyframe and encode by qwen3 vl embedding 2b to embbeding
+- ocr The team fine-tuned Qwen3.5-9B on the \href{https://huggingface.co/datasets/5CD-AI/Viet-Handwriting-flash2}%{\textit{5CD-AI/Viet-Handwriting-flash2}} dataset~\cite{dataset} for Vietnamese OCR. Fine-tuning used LoRA~\cite{lora} with the vision encoder frozen.
+- asr using resource provide by oganize and split by function ocr this frame = from (current - (current - previous)/2) to (current + (after-current)/2) 
+- object detection using yolov8 to detect and then write as people people people dog dog -> 3 people 2 dogs and retrive by text
+- re ranked, combine siglip2 and qwen3 vl embbeding 2b
+- vector database using milvus self host then export and connect to backend
+- frontend, ux ui design frame see, also have page to export csv file for submit
+each frame have button export csv, submit (for final round), similarity frame, video summary
+- host through cloudflared, export to domain aic.nvming.id.vn, host by ubuntu server have rtx 5060ti 
+- play role, explain prompt and rewrite prompt

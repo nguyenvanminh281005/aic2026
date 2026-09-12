@@ -4,26 +4,16 @@
 \fancyhead[L]{\small\sffamily Peakleball | AI Challenge Ho Chi Minh City 2026}
 \fancyhead[R]{\small\sffamily Technical Report --- Preliminary Round}
 \fancyfoot[L]{\footnotesize\color{muted}Technical Report, Preliminary Round --- AI Challenge Ho Chi Minh City 2026}
-\fancyfoot[R]{\small\thepage/4}
+\fancyfoot[R]{\small\thepage}
 
 \begin{center}
-{\LARGE\sffamily\bfseries\color{accent} VIDEO RETRIEVAL SYSTEM\\[3pt]
-COMBINING VISUAL SEMANTICS AND OCR}\par
-{\normalsize Technical Report, Preliminary Round --- AI Challenge Ho Chi Minh City 2026}\par
-\textbf{Team Peakleball}\par
-{\small Phan Nhat Tan $\cdot$ Nguyen Van Minh $\cdot$ Nguyen Dinh Thien Quang\\
-Hoang Duc Dung $\cdot$ Nguyen Van Hong Thai\\
-University of Information Technology, Vietnam National University Ho Chi Minh City}
+{\LARGE\sffamily\bfseries\color{accent}
+  A Multi-Modal Video Retrieval System\\[4pt] Combining Visual Semantics, OCR, ASR, and Object Detection}\\[6pt]
+{\normalsize Technical Report, Preliminary Round ---
+  AI Challenge Ho Chi Minh City 2026}\par\smallskip \textbf{Team Peakleball (AIC2026-205)}\par\smallskip
+{\small
+  Phan Nhat Tan $\cdot$ Nguyen Van Minh $\cdot$ Hoang Duc Dung \\ Nguyen Van Hong Thai $\cdot$ Nguyen Dinh Thien Quang\\[2pt] University of Information Technology, Vietnam National University Ho Chi Minh City}
 \end{center}
 
-\textbf{Abstract.}
-Team Peakleball (AIC2026-205) has developed a system for searching video footage from
-natural language descriptions, in-frame text content, and reference images.
-The system detects scene boundaries using PySceneDetect, selects keyframes based on
-feature dissimilarity computed with SigLIP2, and indexes visual features using SigLIP2
-and Qwen3-VL-Embedding-2B.
-The OCR branch combines PaddleOCR text detection with Qwen3.5-9B fine-tuned via LoRA
-for Vietnamese text recognition.
-A web interface supports retrieval, video inspection, and CSV export for answer submission.
-This report describes the components confirmed as used during the preliminary rounds held
-on 21 August, 28 August, and 4 September 2026.
+\medskip
+\noindent\textbf{Abstract.}\; Effective video retrieval in large-scale archives demands the ability to search across multiple modalities simultaneously: visual scene semantics, on-screen text, speech, and visible objects. In this report we describe the system developed by \textbf{Team Peakleball} for the AI Challenge Ho Chi Minh City 2026. The system ingests raw video, detects scene boundaries with PySceneDetect, and selects a compact set of representative keyframes using a feature-diversity criterion derived from SigLIP2 embeddings. Each keyframe is indexed by three complementary signals: (i)~dense visual embeddings from SigLIP2 and Qwen3-VL-Embedding-2B for semantic search, (ii)~Vietnamese text extracted by a two-stage OCR pipeline built on PaddleOCR detection and a LoRA-finetuned Qwen3.5-9B recognizer, and (iii)~speech transcripts obtained from organizer-provided ASR resources, aligned to keyframes by a temporal interpolation rule. A YOLOv8-based object detector further enriches each keyframe with structured object-count descriptions, enabling keyword retrieval over object compositions. Retrieved candidates from multiple modalities are fused through a re-ranking step that combines SigLIP2 and Qwen3-VL cosine scores. A Next.js web interface served over Cloudflare Tunnel supports interactive query refinement, video inspection, and structured answer export, also everyone can access during internet(avaiable on request to test). This report reflects the components in use during the preliminary rounds held on Round 1 - 21~August(Score 11/13, Rank 70), Round 2 - 28~August(Score 13.8/15, Rank 33), Round 3 - 4~September~2026(Score 15/17, Rank 59)
