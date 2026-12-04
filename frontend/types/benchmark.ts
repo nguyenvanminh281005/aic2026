@@ -43,9 +43,9 @@ export interface BenchmarkReport {
   dataset: { description: string; queries: number; events: number; window_seconds: number };
   retrieval: Record<string, RetrievalMetrics>;
   ann: {
-    current_ef: number;
-    previous_ef: number;
-    sweep: ({ ef: number; "recall@100": number } & Latency)[];
+    current: string;
+    hnsw_params: Record<string, number>;
+    rows: ({ index: string; note: string; ef: number | null; "recall@100": number } & Latency)[];
     brute_force_cpu_latency: Latency;
   };
   trake: ({ variant: string } & Record<string, TrakeScores | string | object>)[];
@@ -54,6 +54,18 @@ export interface BenchmarkReport {
     language: string;
     rows: { variant: string; score: number; "events@1": number; seconds_per_query: number }[];
   } | null;
+  translation?: {
+    model: string;
+    weight: number;
+    choice: { translator: string; "recall@1": number; "ndcg@10": number; latency_ms: number; vram_gb: number }[];
+  };
+  idle_unload?: {
+    idle_minutes: number;
+    vram_loaded_gb: number;
+    vram_idle_gb: number;
+    first_request_after_idle_s: number;
+    models: string[];
+  };
   latency: Record<string, Latency>;
   throughput: { image_embedding_per_second: number; batch_size: number };
   memory: Record<string, number>;

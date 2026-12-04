@@ -1,6 +1,5 @@
 """SigLIP2 text and image encoder shared by search, TRAKE and the indexing script."""
 
-import threading
 from collections.abc import Sequence
 
 import numpy as np
@@ -8,36 +7,44 @@ from loguru import logger
 from PIL import Image
 
 from backend.app.core.config import settings
+from backend.app.services.lazy_model import LazyModel
 
 # Text contract the SigLIP checkpoints were trained with.
 TEXT_TEMPLATE = "This is a photo of {}."
 TEXT_MAX_LENGTH = 64
 
 
-class SigLIPEmbedder:
+class SigLIPEmbedder(LazyModel):
+    name = "siglip2"
+
     def __init__(self, model_name: str, batch_size: int):
+        super().__init__()
         self.model_name = model_name
         self.batch_size = batch_size
+        # The processor stays in memory after the model is unloaded; it is small and CPU only.
         self.processor = None
         self._model = None
-        # Requests run on several threads but must take turns on the GPU.
-        self._lock = threading.Lock()
 
-    def load(self) -> None:
-        with self._lock:
-            if self._model is not None:
-                return
-            import torch
-            from transformers import AutoModel, AutoProcessor
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
 
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            if self.device == "cpu":
-                dtype = torch.float32
-            else:
-                dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-            logger.info(f"Loading {self.model_name} on {self.device} ({dtype})")
+    def _load(self) -> None:
+        import torch
+        from transformers import AutoModel, AutoProcessor
+
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        if self.device == "cpu":
+            dtype = torch.float32
+        else:
+            dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        logger.info(f"Loading {self.model_name} on {self.device} ({dtype})")
+        if self.processor is None:
             self.processor = AutoProcessor.from_pretrained(self.model_name)
-            self._model = AutoModel.from_pretrained(self.model_name, dtype=dtype).eval().to(self.device)
+        self._model = AutoModel.from_pretrained(self.model_name, dtype=dtype).eval().to(self.device)
+
+    def _unload(self) -> None:
+        self._model = None
 
     def preprocess_images(self, images: Sequence[Image.Image]):
         """CPU-side preprocessing; safe to run in data loader workers."""
@@ -46,7 +53,7 @@ class SigLIPEmbedder:
     def encode_pixels(self, pixel_values) -> np.ndarray:
         import torch
 
-        with self._lock, torch.inference_mode():
+        with self.using(), torch.inference_mode():
             output = self._model.get_image_features(
                 pixel_values=pixel_values.to(self.device, self._model.dtype)
             )
@@ -69,7 +76,7 @@ class SigLIPEmbedder:
                 max_length=TEXT_MAX_LENGTH,
                 return_tensors="pt",
             )
-            with self._lock, torch.inference_mode():
+            with self.using(), torch.inference_mode():
                 return _normalized(self._model.get_text_features(**inputs.to(self.device)))
 
         return self._in_batches(texts, encode)

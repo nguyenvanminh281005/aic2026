@@ -10,9 +10,13 @@ from backend.app.core.config import settings
 
 FIELDS = ["frame_id", "video_id", "frame_idx", "fps"]
 MAX_FRAMES_PER_VIDEO = 16384
-# HNSW search breadth. On the demo index ef=200 found 91.6% of the exact top-100,
-# ef=800 finds 98.5% for +0.6 ms (see scripts/run_benchmark.py).
-SEARCH_EF = 800
+# FLAT compares the query with every vector, so results are exact. At ~42k keyframes
+# a top-100 search takes ~9.5 ms against ~2 ms for HNSW ef=800, which finds 99% of the
+# exact top-100 (see scripts/run_benchmark.py). Small next to the ~110 ms of Vietnamese
+# translation; switch to HNSW once the collection reaches a few hundred thousand keyframes.
+INDEX_TYPE = "FLAT"
+INDEX_PARAMS = {"FLAT": {}, "HNSW": {"M": 16, "efConstruction": 200}}
+SEARCH_EF = 800  # HNSW only
 TEXT_FIELDS = ("ocr_text", "asr_text")
 MAX_TEXT_BYTES = 8192
 
@@ -23,10 +27,11 @@ def like_pattern(term: str) -> str:
 
 
 class VectorStore:
-    def __init__(self, uri: str, collection: str, dim: int):
+    def __init__(self, uri: str, collection: str, dim: int, index_type: str = INDEX_TYPE):
         self.uri = uri
         self.collection = collection
         self.dim = dim
+        self.index_type = index_type
         self._client: MilvusClient | None = None
         self._loaded = False
         self._lock = threading.Lock()
@@ -66,14 +71,20 @@ class VectorStore:
         schema.add_field("embedding", DataType.FLOAT_VECTOR, dim=self.dim)
 
         index = client.prepare_index_params()
-        index.add_index("embedding", index_type="HNSW", metric_type="COSINE", params={"M": 16, "efConstruction": 200})
+        index.add_index(
+            "embedding", index_type=self.index_type, metric_type="COSINE", params=INDEX_PARAMS[self.index_type]
+        )
         for field in ("video_id", *TEXT_FIELDS):
             index.add_index(field, index_type="INVERTED")
         client.create_collection(self.collection, schema=schema, index_params=index)
-        logger.info(f"Created collection {self.collection}")
+        logger.info(f"Created collection {self.collection} ({self.index_type})")
 
     def upsert(self, rows: list[dict]) -> None:
         self.client.upsert(self.collection, rows)
+
+    def drop(self) -> None:
+        self.client.drop_collection(self.collection)
+        self._loaded = False
 
     def flush(self) -> None:
         self.client.flush(self.collection)
@@ -84,11 +95,12 @@ class VectorStore:
 
     def search(self, vectors, limit: int, ef: int = SEARCH_EF) -> list[list[dict]]:
         """Nearest keyframes for each query vector, each row carrying a cosine `score`."""
+        params = {"ef": max(ef, limit)} if self.index_type == "HNSW" else {}
         results = self._ready().search(
             self.collection,
             data=[vector.tolist() for vector in vectors],
             anns_field="embedding",
-            search_params={"metric_type": "COSINE", "params": {"ef": max(ef, limit)}},
+            search_params={"metric_type": "COSINE", "params": params},
             limit=limit,
             output_fields=FIELDS,
         )

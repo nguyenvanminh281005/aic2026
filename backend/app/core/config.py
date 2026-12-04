@@ -23,6 +23,15 @@ class Settings(BaseSettings):
     EMBEDDING_DIM: int = 1152
     EMBEDDING_BATCH_SIZE: int = 32
 
+    # Vietnamese prompts are translated to English, the language SigLIP2 matches best,
+    # and the two text embeddings are mixed with this weight on the translation.
+    TRANSLATE_QUERIES: bool = True
+    TRANSLATION_MODEL: str = "VietAI/envit5-translation"
+    TRANSLATION_WEIGHT: float = 0.7
+
+    # GPU models are unloaded after this many minutes without requests (0 keeps them loaded).
+    MODEL_IDLE_MINUTES: float = 15
+
     # Origins allowed to call the API directly from a browser (comma separated).
     # Not needed when the frontend proxies /api, which is the default setup.
     CORS_ORIGINS: str = "http://localhost:3000"

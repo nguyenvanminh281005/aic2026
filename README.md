@@ -55,6 +55,21 @@ The UI is on `http://localhost:3000` and is the only service meant to be public:
 point a tunnel at it, for example `cloudflared tunnel --url http://localhost:3000`.
 The API stays bound to `127.0.0.1:8000`. The backend container is capped at 8 GB RAM.
 
+## Vietnamese prompts and idle GPU memory
+
+Prompts containing Vietnamese letters are translated to English with
+`VietAI/envit5-translation` (about 1 GB VRAM, ~0.1 s) and the two text embeddings are
+mixed, which brings Vietnamese search close to English (see `/benchmark`). Download the
+model once into the mounted cache, since the container runs offline:
+
+```bash
+HF_HOME=/mnt/data/Application/hf_cache python -c "from huggingface_hub import snapshot_download; snapshot_download('VietAI/envit5-translation')"
+```
+
+Both models are unloaded after `MODEL_IDLE_MINUTES` (default 15) without requests and
+loaded again by the next one, which then waits a few seconds. `TRANSLATE_QUERIES=false`
+turns translation off; `/api/health` shows which models are loaded.
+
 ## OCR / ASR filters (optional)
 
 Put one `data_aic/text/<video_id>.jsonl` per video, one line per keyframe, then re-run

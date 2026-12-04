@@ -12,7 +12,11 @@ import { useAsync } from "@/hooks/useAsync";
 import { getBenchmarkReport } from "@/lib/api";
 import { Latency, RetrievalMetrics, TrakeScores } from "@/types/benchmark";
 
-const LANGUAGES: Record<string, string> = { en: "Tiếng Anh", vi: "Tiếng Việt" };
+const LANGUAGES: Record<string, string> = {
+  en: "Tiếng Anh",
+  vi: "Tiếng Việt (không dịch)",
+  vi_translated: "Tiếng Việt, dịch sang Anh (mặc định)",
+};
 const RETRIEVAL_COLUMNS = ["recall@1", "recall@5", "recall@10", "recall@100", "ndcg@10", "mrr", "video_recall@10"];
 const LATENCY_LABELS: Record<string, string> = {
   text_encode: "Mã hóa câu truy vấn (GPU)",
@@ -20,11 +24,14 @@ const LATENCY_LABELS: Record<string, string> = {
   text_search_end_to_end: "Tìm bằng văn bản (tổng)",
   image_encode: "Mã hóa một ảnh (GPU)",
   trake_search: "TRAKE (không refine)",
+  translate_vi: "Dịch một câu tiếng Việt (GPU)",
+  text_search_vi_end_to_end: "Tìm bằng câu tiếng Việt (tổng, có dịch)",
 };
 const MEMORY_LABELS: Record<string, string> = {
   model_weights_gb: "VRAM: trọng số model",
   peak_text_query_gb: "VRAM đỉnh: một truy vấn văn bản",
   peak_image_batch32_gb: "VRAM đỉnh: batch 32 ảnh",
+  translator_weights_gb: "VRAM: model dịch",
 };
 
 const loadReport = () => getBenchmarkReport();
@@ -90,6 +97,7 @@ export default function BenchmarkPage() {
           caption={`Tìm frame bằng văn bản · ${report.retrieval.en?.queries ?? 0} truy vấn`}
           rows={retrievalRows}
           rowKey={(row) => row.lang}
+          highlight={(row) => row.lang === "vi_translated"}
           columns={[
             { header: "Ngôn ngữ", cell: (row) => LANGUAGES[row.lang] ?? row.lang },
             ...RETRIEVAL_COLUMNS.map((key) => ({
@@ -101,6 +109,28 @@ export default function BenchmarkPage() {
           note="Recall@K: tỉ lệ truy vấn có frame đúng trong K kết quả đầu. nDCG@10 thưởng cho việc xếp frame đúng lên cao. MRR: trung bình nghịch đảo thứ hạng của frame đúng đầu tiên."
         />
       </Section>
+
+      {report.translation && (
+        <Section
+          title="Chọn model dịch tiếng Việt"
+          description="SigLIP2 hiểu tiếng Anh tốt hơn nhiều, nên câu có dấu tiếng Việt được dịch sang tiếng Anh trước khi mã hóa. Câu tiếng Anh không bị ảnh hưởng."
+        >
+          <MetricTable
+            caption={`Cùng ${report.retrieval.vi?.queries ?? 0} mô tả tiếng Việt`}
+            rows={report.translation.choice}
+            rowKey={(row) => row.translator}
+            highlight={(row) => row.translator.includes("(đang dùng)")}
+            columns={[
+              { header: "Cách dịch", cell: (row) => row.translator },
+              { header: "Recall@1", numeric: true, cell: (row) => fixed(row["recall@1"]) },
+              { header: "nDCG@10", numeric: true, cell: (row) => fixed(row["ndcg@10"]) },
+              { header: "Thêm (ms)", numeric: true, cell: (row) => String(row.latency_ms) },
+              { header: "VRAM (GB)", numeric: true, cell: (row) => fixed(row.vram_gb, 2) },
+            ]}
+            note={`Đo khi chọn model. Qwen3.5-9B chỉ hơn một chút nhưng cần 6.6 GB VRAM và chậm hơn 3 lần, nên dùng envit5. Trộn ${report.translation.weight} vector bản dịch với ${(1 - report.translation.weight).toFixed(1)} vector câu gốc giữ lại những từ dịch sai hoặc tên riêng.`}
+          />
+        </Section>
+      )}
 
       <Section title="TRAKE: tìm chuỗi sự kiện theo thứ tự" description="Điểm chính thức của cuộc thi: trung bình R@1, 5, 20, 50, 100 trên các đáp án.">
         <MetricTable
@@ -136,19 +166,22 @@ export default function BenchmarkPage() {
         />
       )}
 
-      <Section title="Vector database" description={`${report.index.type}. Recall@100: tỉ lệ kết quả của HNSW trùng với tìm kiếm chính xác.`}>
+      <Section
+        title="Vector database"
+        description={`Đang dùng ${report.ann.current}, cosine. Recall@100: tỉ lệ top-100 của Milvus trùng với top-100 tìm chính xác.`}
+      >
         <MetricTable
-          caption="Độ rộng tìm kiếm (ef) của HNSW"
-          rows={report.ann.sweep}
-          rowKey={(row) => String(row.ef)}
-          highlight={(row) => row.ef === report.ann.current_ef}
+          caption="Loại index"
+          rows={report.ann.rows}
+          rowKey={(row) => row.index}
+          highlight={(row) => row.index === report.ann.current}
           columns={[
-            { header: "ef", cell: (row) => (row.ef === report.ann.current_ef ? `${row.ef} (đang dùng)` : row.ef === report.ann.previous_ef ? `${row.ef} (trước đây)` : row.ef) },
+            { header: "Index", cell: (row) => (row.note ? `${row.index} (${row.note})` : row.index) },
             { header: "Recall@100", numeric: true, cell: (row) => fixed(row["recall@100"]) },
             { header: "p50 (ms)", numeric: true, cell: (row) => fixed(row.p50_ms, 2) },
             { header: "p95 (ms)", numeric: true, cell: (row) => fixed(row.p95_ms, 2) },
           ]}
-          note={`Tìm chính xác bằng CPU trên ${report.index.embeddings_mb} MB vector mất p50 ${report.ann.brute_force_cpu_latency.p50_ms} ms; HNSW cần thiết khi dữ liệu lớn hơn nhiều.`}
+          note={`HNSW (M=${report.ann.hnsw_params.M}, efConstruction=${report.ann.hnsw_params.efConstruction}) được đo trên một bản sao tạm của collection. Với ${report.index.keyframes.toLocaleString("vi-VN")} vector (${report.index.embeddings_mb} MB), FLAT so với từng vector nên cho kết quả chính xác, đổi lại chậm hơn HNSW vài mili giây, không đáng kể so với thời gian mã hóa và dịch câu. HNSW đáng dùng lại khi dữ liệu lên vài trăm nghìn keyframe.`}
         />
       </Section>
 
@@ -173,6 +206,18 @@ export default function BenchmarkPage() {
                 name: "Giải mã frame chính xác (PyAV)",
                 value: `${report.decoding.pyav_ms_per_frame} ms/frame`,
               },
+              ...(report.idle_unload
+                ? [
+                    {
+                      name: `VRAM khi rảnh > ${report.idle_unload.idle_minutes} phút (trước → sau giải phóng)`,
+                      value: `${fixed(report.idle_unload.vram_loaded_gb, 2)} → ${fixed(report.idle_unload.vram_idle_gb, 2)} GB`,
+                    },
+                    {
+                      name: "Request đầu tiên sau khi giải phóng (nạp lại model)",
+                      value: `${fixed(report.idle_unload.first_request_after_idle_s, 1)} giây`,
+                    },
+                  ]
+                : []),
             ]}
             rowKey={(row) => row.name}
             columns={[

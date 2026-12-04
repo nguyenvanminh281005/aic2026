@@ -3,7 +3,7 @@
 from difflib import SequenceMatcher
 
 from backend.app.db.vector_store import like_pattern, vector_store
-from backend.app.services.embedding import embedder
+from backend.app.services.translation import query_encoder
 
 # Standard constant of reciprocal rank fusion.
 RRF_K = 60
@@ -24,7 +24,7 @@ def fuse(rankings: list[list[dict]], limit: int) -> list[dict]:
 
 
 class Retrieval:
-    def __init__(self, store=vector_store, embedder=embedder):
+    def __init__(self, store=vector_store, embedder=query_encoder):
         self.store = store
         self.embedder = embedder
 

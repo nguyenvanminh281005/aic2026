@@ -16,7 +16,7 @@ from backend.app.core.library import library as default_library
 from backend.app.core.library import make_frame_id
 from backend.app.core.video import probe, read_frames
 from backend.app.db.vector_store import vector_store
-from backend.app.services.embedding import embedder as default_embedder
+from backend.app.services.translation import query_encoder as default_embedder
 from backend.app.services.trake.core import (
     EventCandidates,
     RankedVideoCandidates,

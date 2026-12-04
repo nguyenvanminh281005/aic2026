@@ -11,7 +11,8 @@ export default function ImprovementCard({ item }: { item: Improvement }) {
   const change = before ? (after - before) / before : null;
   const better = change !== null && (higherIsBetter ? change > 0 : change < 0);
   const Arrow = change !== null && change > 0 ? ArrowUpRight : ArrowDownRight;
-  const value = (number: number) => `${formatNumber(number)}${unit ? ` ${unit}` : ""}`;
+  // Unitless values are scores in [0, 1]: fixed decimals so 1 reads as 1.000 next to 0.938.
+  const value = (number: number) => (unit ? `${formatNumber(number)} ${unit}` : number.toFixed(3));
 
   return (
     <Card className="flex flex-col gap-2 p-4">

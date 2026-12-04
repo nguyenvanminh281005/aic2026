@@ -58,17 +58,18 @@ class MemoryStore:
 
 
 class CachedEmbedder:
-    def __init__(self):
+    def __init__(self, encoder=None):
+        self.encoder = encoder or embedder
         self.cache = {}
 
     def encode_texts(self, texts):
-        missing = [t for t in texts if t not in self.cache]
+        missing = list(dict.fromkeys(t for t in texts if t not in self.cache))
         if missing:
-            self.cache.update(zip(missing, embedder.encode_texts(missing)))
+            self.cache.update(zip(missing, self.encoder.encode_texts(missing)))
         return np.stack([self.cache[t] for t in texts])
 
     def encode_images(self, images):
-        return embedder.encode_images(images)
+        return self.encoder.encode_images(images)
 
 
 def score(result, query):
