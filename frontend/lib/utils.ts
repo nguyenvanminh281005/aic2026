@@ -1,70 +1,31 @@
-/**
- * Format timestamp to HH:MM:SS format
- * Accepts string (HH:MM:SS, MM:SS, or "14.2") and number (seconds)
- */
-export const formatTimestamp = (timestamp: string | number | undefined | null): string => {
-  if (timestamp === undefined || timestamp === null) {
-    return "00:00:00";
-  }
+export function cn(...classes: (string | false | null | undefined)[]): string {
+  return classes.filter(Boolean).join(" ");
+}
 
-  let totalSeconds: number;
-  if (typeof timestamp === 'number') {
-    totalSeconds = timestamp;
-  } else {
-    const str = String(timestamp).trim();
-    if (!str) return "00:00:00";
-    if (str.includes(':')) {
-      const parts = str.split(':');
-      if (parts.length === 3) return str;
-      if (parts.length === 2) return `00:${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
-    }
-    totalSeconds = parseFloat(str);
-  }
+/** Converts seconds, "14.2", "MM:SS" or "HH:MM:SS" into seconds. */
+export function timestampToSeconds(timestamp: string | number | null | undefined): number {
+  if (timestamp === null || timestamp === undefined) return 0;
+  if (typeof timestamp === "number") return Number.isFinite(timestamp) ? Math.max(0, timestamp) : 0;
+  const seconds = timestamp
+    .trim()
+    .split(":")
+    .reduce((total, part) => total * 60 + (parseFloat(part) || 0), 0);
+  return Math.max(0, seconds);
+}
 
-  if (isNaN(totalSeconds) || totalSeconds < 0) {
-    return "00:00:00";
-  }
+/** Formats any supported timestamp as HH:MM:SS. */
+export function formatTimestamp(timestamp: string | number | null | undefined): string {
+  const total = Math.floor(timestampToSeconds(timestamp));
+  return [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
 
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = Math.floor(totalSeconds % 60);
-
-  const pad = (num: number) => num.toString().padStart(2, '0');
-  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
-};
-
-/**
- * Convert timestamp to seconds
- * Accepts both string ("14.2", "MM:SS", "HH:MM:SS") and number (seconds)
- */
-export const timestampToSeconds = (timestamp: string | number | undefined | null): number => {
-  if (timestamp === undefined || timestamp === null) {
-    return 0;
-  }
-
-  if (typeof timestamp === 'number') {
-    return isNaN(timestamp) ? 0 : Math.max(0, timestamp);
-  }
-
-  const str = String(timestamp).trim();
-  if (!str) return 0;
-
-  // If numeric string like "14.2" or "120"
-  if (!str.includes(':')) {
-    const num = parseFloat(str);
-    return isNaN(num) ? 0 : Math.max(0, num);
-  }
-
-  // If colon separated
-  const parts = str.split(':').map((p) => parseFloat(p) || 0);
-  if (parts.length === 3) {
-    const [h, m, s] = parts;
-    return h * 3600 + m * 60 + s;
-  } else if (parts.length === 2) {
-    const [m, s] = parts;
-    return m * 60 + s;
-  } else if (parts.length === 1) {
-    return parts[0];
-  }
-  return 0;
-};
+export function downloadTextFile(filename: string, contents: string) {
+  const url = URL.createObjectURL(new Blob([contents], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}

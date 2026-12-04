@@ -1,59 +1,105 @@
 @import "tailwindcss";
 
+/* Semantic color tokens. Components only use these, never raw palette values. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  color-scheme: light;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --line: #e2e8f0;
+  --line-strong: #94a3b8;
+  --fg: #0f172a;
+  --fg-muted: #475569;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --on-primary: #ffffff;
+  --primary-soft: #eef2ff;
+  --on-primary-soft: #3730a3;
+  --success: #047857;
+  --success-soft: #ecfdf5;
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --warning: #92400e;
+  --warning-soft: #fffbeb;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
+    --bg: #0b1020;
+    --surface: #131a2c;
+    --surface-2: #1c2439;
+    --line: #2a3450;
+    --line-strong: #5b6788;
+    --fg: #e8ecf6;
+    --fg-muted: #a3aec7;
+    --primary: #818cf8;
+    --primary-hover: #a5b4fc;
+    --on-primary: #0b1020;
+    --primary-soft: #232a52;
+    --on-primary-soft: #c7d2fe;
+    --success: #34d399;
+    --success-soft: #0f2e27;
+    --danger: #f87171;
+    --danger-soft: #3a1a22;
+    --warning: #fbbf24;
+    --warning-soft: #33270f;
   }
 }
 
-html,
-body {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-on-primary: var(--on-primary);
+  --color-primary-soft: var(--primary-soft);
+  --color-on-primary-soft: var(--on-primary-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --font-sans: var(--font-fira-sans), system-ui, sans-serif;
+  --font-mono: var(--font-fira-code), ui-monospace, monospace;
 }
 
-#__next {
-  height: 100%;
+@layer base {
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  ::placeholder {
+    color: var(--fg-muted);
+    opacity: 0.75;
+  }
 }
 
-/* Vertical writing mode for video titles */
-.writing-mode-vertical {
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-}
-
-/* Force video controls to always show */
-video::-webkit-media-controls {
-  opacity: 1 !important;
-  visibility: visible !important;
-}
-
-video::-webkit-media-controls-panel {
-  opacity: 1 !important;
-  visibility: visible !important;
-}
-
-video {
-  pointer-events: auto !important;
-}
-
-video::-webkit-media-controls-timeline {
-  display: block !important;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

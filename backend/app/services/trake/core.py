@@ -76,6 +76,7 @@ def dante_align(
     similarities: np.ndarray,
     positions: np.ndarray | None = None,
     lam: float = 0.001,
+    max_gap: float | None = None,
 ) -> tuple[float, np.ndarray]:
     """Find the best strictly ordered event-to-keyframe assignment.
 
@@ -85,7 +86,9 @@ def dante_align(
 
     where ``t_1 < ... < t_N``. Unlike keyframe-index penalties, physical
     positions (normally seconds) keep ``lam`` meaningful when extraction
-    density differs between videos. The implementation is O(events * frames).
+    density differs between videos. ``max_gap`` optionally bounds the distance
+    between consecutive events, as in MADTempo. The implementation is
+    O(events * frames).
     """
     scores = np.asarray(similarities, dtype=np.float64)
     if scores.ndim != 2:
@@ -111,6 +114,8 @@ def dante_align(
             raise ValueError("positions must be sorted in ascending order")
 
     scores = np.where(np.isfinite(scores), scores, -np.inf)
+    if max_gap is not None:
+        return _bounded_align(scores, pos, lam, max_gap)
     dp = np.full((event_count, frame_count), -np.inf, dtype=np.float64)
     backpointers = np.full((event_count, frame_count), -1, dtype=np.int64)
     dp[0] = scores[0]
@@ -141,6 +146,42 @@ def dante_align(
     path[-1] = final_index
     for event_index in range(event_count - 1, 0, -1):
         path[event_index - 1] = backpointers[event_index, path[event_index]]
+    return final_value, path
+
+
+def _bounded_align(scores: np.ndarray, pos: np.ndarray, lam: float, max_gap: float) -> tuple[float, np.ndarray]:
+    """dante_align where consecutive events are at most ``max_gap`` apart (sliding-window max)."""
+    from collections import deque
+
+    event_count, frame_count = scores.shape
+    dp = np.full((event_count, frame_count), -np.inf)
+    back = np.full((event_count, frame_count), -1, dtype=np.int64)
+    dp[0] = scores[0]
+    for event_index in range(1, event_count):
+        previous = (dp[event_index - 1] + lam * pos).tolist()
+        window: deque[int] = deque()  # candidate predecessors, values decreasing
+        start = 0
+        for t in range(1, frame_count):
+            tau = t - 1
+            while window and previous[window[-1]] <= previous[tau]:
+                window.pop()
+            window.append(tau)
+            while pos[t] - pos[start] > max_gap:
+                start += 1
+            while window and window[0] < start:
+                window.popleft()
+            if window and np.isfinite(previous[window[0]]):
+                dp[event_index, t] = scores[event_index, t] + previous[window[0]] - lam * pos[t]
+                back[event_index, t] = window[0]
+
+    final_index = int(np.argmax(dp[-1]))
+    final_value = float(dp[-1, final_index])
+    if not np.isfinite(final_value):
+        return -np.inf, np.empty(0, dtype=np.int64)
+    path = np.empty(event_count, dtype=np.int64)
+    path[-1] = final_index
+    for event_index in range(event_count - 1, 0, -1):
+        path[event_index - 1] = back[event_index, path[event_index]]
     return final_value, path
 
 

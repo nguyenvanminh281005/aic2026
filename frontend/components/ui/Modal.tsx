@@ -1,59 +1,53 @@
 "use client";
 
-import { ReactNode } from "react";
+import { ReactNode, useEffect, useId, useRef } from "react";
 import { X } from "lucide-react";
+import Button from "./Button";
 
 interface ModalProps {
-  isOpen: boolean;
   onClose: () => void;
-  title?: string;
+  title: string;
   children: ReactNode;
-  size?: "sm" | "md" | "lg";
 }
 
-export default function Modal({
-  isOpen,
-  onClose,
-  title,
-  children,
-  size = "md",
-}: ModalProps) {
-  if (!isOpen) return null;
+/** Built on <dialog>, which provides the focus trap, Escape to close and focus restore. */
+export default function Modal({ onClose, title, children }: ModalProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const bodyRef = useRef<HTMLDivElement>(null);
 
-  const sizeClasses = {
-    sm: "max-w-md",
-    md: "max-w-2xl",
-    lg: "max-w-4xl",
-  };
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    // Focus the content so keyboard shortcuts apply to it rather than to the close button.
+    bodyRef.current?.focus();
+    return () => dialog?.close();
+  }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Backdrop - Blur effect */}
-      <div
-        className="absolute inset-0 bg-black/30 backdrop-blur-sm"
-        onClick={onClose}
-      />
-
-      {/* Modal Content */}
-      <div
-        className={`relative bg-white rounded-lg shadow-xl ${sizeClasses[size]} w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col`}
-      >
-        {/* Header */}
-        {title && (
-          <div className="flex items-center justify-between p-4 border-b border-gray-200">
-            <h3 className="text-lg font-semibold text-gray-900">{title}</h3>
-            <button
-              onClick={onClose}
-              className="p-1 hover:bg-gray-100 rounded-full transition-colors"
-            >
-              <X className="w-5 h-5 text-gray-500" />
-            </button>
-          </div>
-        )}
-
-        {/* Body */}
-        <div className="p-4 overflow-y-auto flex-1">{children}</div>
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="m-auto w-[min(56rem,calc(100vw-1.5rem))] max-h-[92dvh] rounded-xl border border-line bg-surface p-0 text-fg shadow-2xl backdrop:bg-black/70"
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-line py-2 pl-4 pr-2">
+        <h2 id={titleId} className="min-w-0 truncate text-base font-semibold">
+          {title}
+        </h2>
+        <Button variant="ghost" size="icon" onClick={onClose} aria-label="Đóng">
+          <X className="size-5" aria-hidden="true" />
+        </Button>
       </div>
-    </div>
+      <div ref={bodyRef} tabIndex={-1} className="p-4 outline-none">
+        {children}
+      </div>
+    </dialog>
   );
 }

@@ -63,8 +63,7 @@ print_status() {
     echo -e "  - ${CYAN}Milvus GRPC API:${NC}  localhost:19530"
     echo -e "  - ${CYAN}Milvus REST API:${NC}  localhost:9091"
     echo -e "  - ${CYAN}Milvus WebUI:${NC}     http://localhost:9091/webui"
-    echo -e "  - ${CYAN}Attu Dashboard:${NC}   http://localhost:3060 (GUI Manager)"
-    echo -e "  - ${CYAN}MinIO Console:${NC}    http://localhost:9001 (Credentials: minioadmin / minioadmin)"
+    echo -e "  - ${CYAN}Attu Dashboard:${NC}   http://localhost:3060 (docker compose --profile ui up -d)"
 }
 
 # Start services
@@ -101,7 +100,7 @@ start_milvus() {
 # Stop services
 stop_milvus() {
     echo -e "${YELLOW}Stopping Milvus services...${NC}"
-    $DOCKER_COMPOSE_CMD -f "$COMPOSE_FILE" down
+    $DOCKER_COMPOSE_CMD -f "$COMPOSE_FILE" --profile ui down
     echo -e "${GREEN}Stopped successfully.${NC}"
 }
 
@@ -112,7 +111,7 @@ clean_milvus() {
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         echo -e "${YELLOW}Destroying Milvus database and clearing volumes...${NC}"
-        $DOCKER_COMPOSE_CMD -f "$COMPOSE_FILE" down -v
+        $DOCKER_COMPOSE_CMD -f "$COMPOSE_FILE" --profile ui down -v
         # Remove volumes folder if any
         if [ -d "${SCRIPT_DIR}/volumes" ]; then
             echo -e "${YELLOW}Removing local volumes directory...${NC}"

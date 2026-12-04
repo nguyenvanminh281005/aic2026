@@ -1,0 +1,52 @@
+# Web demo: backend (GPU) + frontend. Milvus runs from vectordb/ and must be up first:
+#   ./vectordb/launch.sh start
+#   docker compose up -d --build
+# Settings come from a .env file next to this one (see .env.example).
+name: aic2026
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      MILVUS_HOST: milvus
+      MILVUS_PORT: 19530
+      VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
+    volumes:
+      - ${DATA_DIR:-./data_aic}:/data:ro
+      - ${HF_CACHE:-~/.cache/huggingface}:/hf_cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # A runaway process is killed instead of freezing the host.
+    mem_limit: 8g
+    memswap_limit: 8g
+    # Only reachable from this machine; the public entry point is the frontend.
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks: [milvus]
+
+  frontend:
+    build:
+      context: frontend
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8000
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 1g
+    ports:
+      - "${FRONTEND_BIND:-127.0.0.1}:${FRONTEND_PORT:-3000}:3000"
+    networks: [milvus]
+
+networks:
+  milvus:
+    name: milvus
+    external: true

@@ -19,6 +19,7 @@ export interface TrakeFrame {
   event: string;
   frame_idx: number;
   timestamp: number | null;
+  fps: number | null;
   image_url: string;
   score?: number;
 }
@@ -36,8 +37,8 @@ export interface TrakeAnswer {
   score: number;
   video_score: number;
   frame_ids: number[];
-  frames: TrakeFrame[];
   csv_line: string;
+  frames: TrakeFrame[];
 }
 
 export interface TrakeTimings {
@@ -54,3 +55,5 @@ export interface TrakeSearchResponse {
   warnings: string[];
   timings: TrakeTimings;
 }
+
+export type TrakeConfig = Omit<TrakeSearchRequest, "events">;

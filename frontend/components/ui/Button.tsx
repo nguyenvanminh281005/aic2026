@@ -1,32 +1,56 @@
-import { ButtonHTMLAttributes, ReactNode } from 'react';
+import { ButtonHTMLAttributes } from "react";
+import { Loader2 } from "lucide-react";
+import { cn } from "@/lib/utils";
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'outline';
+const variants = {
+  primary: "bg-primary text-on-primary hover:bg-primary-hover",
+  secondary: "border border-line bg-surface text-fg hover:bg-surface-2",
+  ghost: "text-fg-muted hover:bg-surface-2 hover:text-fg",
+  danger: "text-fg-muted hover:bg-danger-soft hover:text-danger",
+};
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: ButtonVariant;
-  children: ReactNode;
+const sizes = {
+  sm: "h-8 gap-1.5 px-2.5 text-sm",
+  md: "h-10 gap-2 px-4 text-sm",
+  lg: "h-11 gap-2 px-5 text-base",
+  icon: "size-9",
+};
+
+interface ButtonStyle {
+  variant?: keyof typeof variants;
+  size?: keyof typeof sizes;
 }
 
-export default function Button({ 
-  variant = 'primary', 
-  children, 
-  className = '',
-  ...props 
-}: ButtonProps) {
-  const baseStyles = 'px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2';
-  
-  const variantStyles = {
-    primary: 'bg-blue-600 text-white hover:bg-blue-700 focus:ring-blue-500',
-    secondary: 'bg-gray-200 text-gray-900 hover:bg-gray-300 focus:ring-gray-500',
-    ghost: 'bg-transparent text-gray-700 hover:bg-gray-100 focus:ring-gray-500',
-    outline: 'border border-gray-300 text-gray-700 hover:bg-gray-50 focus:ring-gray-500',
-  };
+export function buttonClass({ variant = "primary", size = "md" }: ButtonStyle = {}, className?: string) {
+  return cn(
+    "inline-flex shrink-0 items-center justify-center rounded-md font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+    variants[variant],
+    sizes[size],
+    className,
+  );
+}
 
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & ButtonStyle & { loading?: boolean };
+
+export default function Button({
+  variant,
+  size,
+  loading = false,
+  className,
+  children,
+  disabled,
+  type = "button",
+  ...props
+}: ButtonProps) {
   return (
     <button
-      className={`${baseStyles} ${variantStyles[variant]} ${className}`}
+      type={type}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      className={buttonClass({ variant, size }, className)}
       {...props}
     >
+      {loading && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
       {children}
     </button>
   );

@@ -1,20 +1,20 @@
-export type QueryType = 'kis' | 'qa' | 'trake';
-
-export interface CSVRow {
-  videoId: string;
-  frameIdx: number;
-  answer?: string; // For QA type
-  trakeFrames?: number[]; // For TRAKE type (multiple frame indices)
-}
+export type QueryType = "kis" | "qa" | "trake";
 
 export interface CSVConfig {
   queryType: QueryType;
   videoName: string;
-  startFrameIdx: number;
-  increment: number; // Frame increment for subsequent rows
-  numRows: number; // Number of rows to generate
-  trakeColumns?: number; // Number of TRAKE columns (for TRAKE type)
-  queryText?: string; // The query question (for QA type)
+  frameIdx: string;
+  timestamp: string;
+  answer: string;
+  increment: string;
+  numRows: string;
+  trakeFrames: string[];
+}
+
+/** An uploaded query text together with its own configuration. */
+export interface QueryFile extends CSVConfig {
+  name: string;
+  content: string;
 }
 
 export interface CSVPreviewData {

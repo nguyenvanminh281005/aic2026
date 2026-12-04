@@ -1,110 +1,61 @@
-'use client';
+"use client";
 
-/* eslint-disable @next/next/no-img-element */
+import { useState } from "react";
+import { Check, Copy } from "lucide-react";
+import FrameThumbnail from "@/components/frames/FrameThumbnail";
+import Button from "@/components/ui/Button";
+import Card from "@/components/ui/Card";
+import VideoModal from "@/components/video/VideoModal";
+import { useClipboard } from "@/hooks/useClipboard";
+import { TrakeAnswer, TrakeFrame } from "@/types/trake";
 
-import { useState } from 'react';
-import { Check, Copy, Play } from 'lucide-react';
-import Modal from '@/components/ui/Modal';
-import VideoPlayer from '@/components/search/VideoPlayer';
-import { getFullImageUrl } from '@/lib/api';
-import { formatTimestamp } from '@/lib/utils';
-import { TrakeAnswer, TrakeFrame } from '@/types/trake';
+const FALLBACK_FPS = 25;
 
-
-interface TrakeAnswerRowProps {
-  answer: TrakeAnswer;
-}
-
-
-export default function TrakeAnswerRow({ answer }: TrakeAnswerRowProps) {
-  const [copied, setCopied] = useState(false);
-  const [selectedFrame, setSelectedFrame] = useState<TrakeFrame | null>(null);
-
-  const copyAnswer = async () => {
-    await navigator.clipboard.writeText(answer.csv_line);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
+export default function TrakeAnswerRow({ answer }: { answer: TrakeAnswer }) {
+  const { copied, copy } = useClipboard();
+  const [playing, setPlaying] = useState<TrakeFrame | null>(null);
 
   return (
-    <article className="border-b border-gray-200 py-4 last:border-b-0">
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="w-9 font-mono text-sm font-semibold text-gray-500">
-          #{answer.rank}
-        </span>
-        <span className="text-sm font-semibold text-gray-950">{answer.video_id}</span>
-        <span className="text-xs tabular-nums text-gray-500">
-          score {answer.score.toFixed(4)}
-        </span>
-        <button
-          type="button"
-          onClick={copyAnswer}
-          title="Copy CSV line"
-          className="ml-auto flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 text-gray-600 hover:bg-gray-100 hover:text-gray-950"
-        >
-          {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-        </button>
+    <Card className="p-3">
+      <div className="mb-3 flex items-center gap-3">
+        <span className="font-mono text-sm font-semibold text-primary">#{answer.rank}</span>
+        <span className="font-mono text-sm font-semibold">{answer.video_id}</span>
+        <span className="font-mono text-xs text-fg-muted">score {answer.score.toFixed(4)}</span>
+        <Button variant="secondary" size="sm" onClick={() => copy(answer.csv_line)} className="ml-auto">
+          {copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}
+          <span aria-live="polite">{copied ? "Đã chép" : "Chép CSV"}</span>
+        </Button>
       </div>
 
-      <div
-        className="grid gap-3"
-        style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}
-      >
+      <ol className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3">
         {answer.frames.map((frame) => (
-          <div key={`${frame.event_index}-${frame.frame_idx}`} className="min-w-0">
-            <button
-              type="button"
-              onClick={() => setSelectedFrame(frame)}
-              className="group relative block aspect-video w-full overflow-hidden rounded-md bg-gray-200 text-left"
-              title={`Play ${answer.video_id} at frame ${frame.frame_idx}`}
-            >
-              <img
-                src={getFullImageUrl(frame.image_url)}
-                alt={`${answer.video_id}, event ${frame.event_index + 1}, frame ${frame.frame_idx}`}
-                className="h-full w-full object-cover"
-                loading="lazy"
+          <li key={`${frame.event_index}-${frame.frame_idx}`} className="min-w-0">
+            <div className="overflow-hidden rounded-lg">
+              <FrameThumbnail
+                src={frame.image_url}
+                alt={`${answer.video_id}, sự kiện ${frame.event_index + 1}, frame ${frame.frame_idx}`}
+                onPlay={() => setPlaying(frame)}
               />
-              <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/25">
-                <Play className="h-6 w-6 text-white opacity-0 transition-opacity group-hover:opacity-100" />
-              </span>
-            </button>
-            <div className="mt-1 flex items-center justify-between gap-2 text-xs">
-              <span className="truncate text-gray-600" title={frame.event}>
-                E{frame.event_index + 1}: {frame.event}
-              </span>
-              <span className="shrink-0 font-mono font-medium text-gray-950">
-                {frame.frame_idx}
-              </span>
             </div>
-          </div>
+            <div className="mt-1 flex justify-between gap-2 text-xs">
+              <span className="truncate text-fg-muted" title={frame.event}>
+                {frame.event_index + 1}. {frame.event}
+              </span>
+              <span className="font-mono font-medium">{frame.frame_idx}</span>
+            </div>
+          </li>
         ))}
-      </div>
+      </ol>
 
-      <Modal
-        isOpen={selectedFrame !== null}
-        onClose={() => setSelectedFrame(null)}
-        title={`${answer.video_id} - frame ${selectedFrame?.frame_idx ?? ''}`}
-        size="lg"
-      >
-        {selectedFrame && (
-          <div>
-            <VideoPlayer
-              videoId={answer.video_id}
-              frameIdx={selectedFrame.frame_idx}
-              timestamp={selectedFrame.timestamp ?? 0}
-              className="w-full"
-            />
-            <p className="mt-3 text-sm text-gray-700">
-              E{selectedFrame.event_index + 1}: {selectedFrame.event}
-              {selectedFrame.timestamp !== null && (
-                <span className="ml-2 text-gray-500">
-                  {formatTimestamp(selectedFrame.timestamp)}
-                </span>
-              )}
-            </p>
-          </div>
-        )}
-      </Modal>
-    </article>
+      {playing && (
+        <VideoModal
+          videoId={answer.video_id}
+          frameIdx={playing.frame_idx}
+          fps={playing.fps ?? FALLBACK_FPS}
+          caption={`Sự kiện ${playing.event_index + 1}: ${playing.event}`}
+          onClose={() => setPlaying(null)}
+        />
+      )}
+    </Card>
   );
 }
