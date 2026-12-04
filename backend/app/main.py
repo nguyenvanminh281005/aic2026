@@ -11,12 +11,14 @@ from backend.app.core.config import settings
 from backend.app.core.library import library
 from backend.app.db.vector_store import vector_store
 from backend.app.services.embedding import embedder
+from backend.app.services.pe_core import pe_embedder
 from backend.app.services.lazy_model import IdleUnloader, model_status
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     embedder.load()
+    pe_embedder.load()
     unloader = IdleUnloader(settings.MODEL_IDLE_MINUTES * 60)
     unloader.start()
     try:
@@ -49,7 +51,7 @@ def health():
     return {
         "status": "ok",
         "keyframes": vector_store.count(),
-        "model": settings.SIGLIP_MODEL,
+        "models": [settings.SIGLIP_MODEL, settings.PE_MODEL],
         "models_loaded": model_status(),
         "text_filters": {name: vector_store.has_text(f"{name}_text") for name in ("ocr", "asr")},
     }

@@ -9,7 +9,7 @@ from backend.app.core.config import settings
 from backend.app.core.library import FRAME_ID_PATTERN, VIDEO_ID_PATTERN
 from backend.app.db.vector_store import vector_store
 from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, TextSearch
-from backend.app.services.embedding import embedder
+from backend.app.services.fusion import encoder
 from backend.app.services.retrieval import retrieval
 
 router = APIRouter(tags=["search"])
@@ -37,7 +37,7 @@ def search_by_image(file: UploadFile = File(...), top_k: int = TopK) -> list[Fra
         image = Image.open(io.BytesIO(contents)).convert("RGB")
     except Exception as exc:
         raise HTTPException(400, "The uploaded file is not a readable image") from exc
-    return _nearest(embedder.encode_images([image])[0], top_k)
+    return _nearest(encoder.image_queries([image])[0], top_k)
 
 
 @router.get("/frames/{frame_id}/similar")
@@ -45,9 +45,7 @@ def search_similar(frame_id: str = Path(pattern=FRAME_ID_PATTERN), top_k: int = 
     vector = vector_store.embedding_of(frame_id)
     if vector is None:
         raise HTTPException(404, "Frame is not indexed")
-    import numpy as np
-
-    return _nearest(np.asarray(vector, dtype=np.float32), top_k)
+    return _nearest(encoder.keyframe_queries(vector)[0], top_k)
 
 
 @router.get("/videos/{video_id}/frames")

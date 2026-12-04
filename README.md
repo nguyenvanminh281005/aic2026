@@ -5,7 +5,7 @@ Search moments in a video collection with a text prompt or an example image.
 - **Frontend:** Next.js (`frontend/`)
 - **Backend:** FastAPI (`backend/`)
 - **Vector database:** Milvus standalone (`vectordb/`)
-- **Embedding model:** SigLIP2 `so400m-patch14-384`
+- **Embedding models:** SigLIP2 `so400m-patch14-384` fused with PE-Core `L14-336`
 
 ## Data layout
 
@@ -14,6 +14,8 @@ data_aic/
   Videos_L21_a/video/L21_V001.mp4
   keyframes/L21_V001/L21_V001_frame_000420.jpg
   embeddings/siglip2/L21_V001.npz      # created by step 2
+  embeddings/pe_core/L21_V001.npz
+  embeddings/fusion_stats.npz          # written by index_milvus
 ```
 
 ## Run locally
@@ -28,6 +30,7 @@ Commands run from the repository root unless noted.
 pip install -r backend/requirements.txt
 python backend/scripts/convert_faststart.py --dir data_aic   # faster seeking in browsers
 python -m backend.scripts.embed_keyframes
+python -m backend.scripts.embed_keyframes --model pe_core
 python -m backend.scripts.index_milvus --recreate
 
 # 3. API on :8000
@@ -55,9 +58,21 @@ The UI is on `http://localhost:3000` and is the only service meant to be public:
 point a tunnel at it, for example `cloudflared tunnel --url http://localhost:3000`.
 The API stays bound to `127.0.0.1:8000`. The backend container is capped at 8 GB RAM.
 
+## Two models, one search
+
+Every keyframe is encoded by SigLIP2 and by PE-Core. Their scores are z-scored and
+mixed (`SIGLIP_WEIGHT`, default 0.6), which is written as a single inner product, so
+Milvus stores one 2176-dimension vector per keyframe and searches once
+(`backend/app/services/fusion.py`). `index_milvus` saves the keyframe statistics this
+needs; re-run it after adding keyframes, then restart the API (TRAKE caches keyframe vectors). Download PE-Core once into the mounted cache:
+
+```bash
+HF_HOME=/mnt/data/Application/hf_cache python -c "import open_clip; open_clip.create_model_and_transforms('hf-hub:timm/PE-Core-L-14-336')"
+```
+
 ## Vietnamese prompts and idle GPU memory
 
-Prompts containing Vietnamese letters are translated to English with
+Prompts containing Vietnamese letters are translated to English (PE-Core only reads English) with
 `VietAI/envit5-translation` (about 1 GB VRAM, ~0.1 s) and the two text embeddings are
 mixed, which brings Vietnamese search close to English (see `/benchmark`). Download the
 model once into the mounted cache, since the container runs offline:
@@ -66,7 +81,7 @@ model once into the mounted cache, since the container runs offline:
 HF_HOME=/mnt/data/Application/hf_cache python -c "from huggingface_hub import snapshot_download; snapshot_download('VietAI/envit5-translation')"
 ```
 
-Both models are unloaded after `MODEL_IDLE_MINUTES` (default 15) without requests and
+The models are unloaded after `MODEL_IDLE_MINUTES` (default 15) without requests and
 loaded again by the next one, which then waits a few seconds. `TRANSLATE_QUERIES=false`
 turns translation off; `/api/health` shows which models are loaded.
 

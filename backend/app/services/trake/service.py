@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -16,7 +17,7 @@ from backend.app.core.library import library as default_library
 from backend.app.core.library import make_frame_id
 from backend.app.core.video import probe, read_frames
 from backend.app.db.vector_store import vector_store
-from backend.app.services.translation import query_encoder as default_embedder
+from backend.app.services.fusion import encoder as default_embedder
 from backend.app.services.trake.core import (
     EventCandidates,
     RankedVideoCandidates,
@@ -24,6 +25,12 @@ from backend.app.services.trake.core import (
     build_submission,
     dante_align,
 )
+
+
+# Keyframe vectors of this many videos stay in memory (~3.5 MB per video at 2176 dims).
+# Fetching them from Milvus on every search cost ~1 s of a TRAKE query. Restart the API
+# after re-indexing so the cache does not serve old vectors.
+TIMELINE_CACHE_VIDEOS = 128
 
 
 @dataclass(frozen=True)
@@ -61,6 +68,8 @@ class TrakeService:
         self.embedder = embedder
         self.library = library
         self._search_lock = threading.Lock()
+        self._timelines: OrderedDict[str, VideoTimeline | None] = OrderedDict()
+        self._timelines_lock = threading.Lock()
 
     def _initial_candidates(
         self,
@@ -92,6 +101,18 @@ class TrakeService:
         return query_embeddings, ranked[:candidate_videos], stats
 
     def _load_timeline(self, video_id: str) -> VideoTimeline | None:
+        with self._timelines_lock:
+            if video_id in self._timelines:
+                self._timelines.move_to_end(video_id)
+                return self._timelines[video_id]
+        timeline = self._fetch_timeline(video_id)
+        with self._timelines_lock:
+            self._timelines[video_id] = timeline
+            while len(self._timelines) > TIMELINE_CACHE_VIDEOS:
+                self._timelines.popitem(last=False)
+        return timeline
+
+    def _fetch_timeline(self, video_id: str) -> VideoTimeline | None:
         rows = self.store.video_frames(video_id, with_embedding=True)
         if not rows:
             return None
@@ -101,7 +122,8 @@ class TrakeService:
             video_id=video_id,
             frame_ids=frame_ids,
             positions=frame_ids / fps,
-            embeddings=_l2_normalize(np.stack([row["embedding"] for row in rows])),
+            # Fused keyframe vectors are centered, not unit length; normalizing would distort scores.
+            embeddings=np.stack([row["embedding"] for row in rows]).astype(np.float32),
         )
 
     def _rank_videos(

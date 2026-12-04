@@ -3,7 +3,7 @@
 from difflib import SequenceMatcher
 
 from backend.app.db.vector_store import like_pattern, vector_store
-from backend.app.services.translation import query_encoder
+from backend.app.services.fusion import encoder
 
 # Standard constant of reciprocal rank fusion.
 RRF_K = 60
@@ -24,7 +24,7 @@ def fuse(rankings: list[list[dict]], limit: int) -> list[dict]:
 
 
 class Retrieval:
-    def __init__(self, store=vector_store, embedder=query_encoder):
+    def __init__(self, store=vector_store, embedder=encoder):
         self.store = store
         self.embedder = embedder
 
@@ -34,7 +34,7 @@ class Retrieval:
         return sorted(rows, key=lambda row: -SequenceMatcher(None, pattern, row[field]).ratio())
 
     def search(self, query: str, ocr: str, asr: str, top_k: int) -> list[dict]:
-        """With only a prompt, scores are cosine similarities; with text filters, fused ranks."""
+        """With only a prompt, scores are fused z-scores (services/fusion.py); with text filters, fused ranks."""
         if query and not (ocr or asr):
             return self.store.search(self.embedder.encode_texts([query]), top_k)[0]
 

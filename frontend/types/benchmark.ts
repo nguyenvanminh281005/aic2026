@@ -38,7 +38,14 @@ export interface Improvement {
 export interface BenchmarkReport {
   generated_at: string;
   hardware: { python: string; torch: string; cpu: string; gpu?: string; gpu_memory_gb?: number };
-  model: { name: string; parameters_m: number; dtype: string; embedding_dim: number };
+  model: {
+    name: string;
+    parameters_m: number;
+    dtype: string;
+    embedding_dim: number;
+    second?: { name: string; parameters_m: number; dtype: string; embedding_dim: number };
+    siglip_weight?: number;
+  };
   index: { keyframes: number; videos: number; type: string; embeddings_mb: number };
   dataset: { description: string; queries: number; events: number; window_seconds: number };
   retrieval: Record<string, RetrievalMetrics>;
@@ -54,6 +61,16 @@ export interface BenchmarkReport {
     language: string;
     rows: { variant: string; score: number; "events@1": number; seconds_per_query: number }[];
   } | null;
+  second_model?: {
+    choice: {
+      setup: string;
+      ndcg_en: number;
+      ndcg_vi: number;
+      held_out_en: number;
+      images_per_s: number | null;
+      vram_gb: number;
+    }[];
+  };
   translation?: {
     model: string;
     weight: number;
@@ -67,7 +84,7 @@ export interface BenchmarkReport {
     models: string[];
   };
   latency: Record<string, Latency>;
-  throughput: { image_embedding_per_second: number; batch_size: number };
+  throughput: { image_embedding_per_second: number; pe_image_embedding_per_second?: number; batch_size: number };
   memory: Record<string, number>;
   decoding: { video: string; frames: number; pyav_ms_per_frame: number; decord_ms_per_frame?: number; pixel_identical?: boolean };
   improvements: Improvement[];

@@ -1,6 +1,7 @@
-"""Step 1 of indexing: encode keyframes with SigLIP2 into one .npz file per video.
+"""Step 1 of indexing: encode keyframes with each model into one .npz file per video.
 
-    python -m backend.scripts.embed_keyframes            # skips videos already done
+    python -m backend.scripts.embed_keyframes                   # SigLIP2; skips videos already done
+    python -m backend.scripts.embed_keyframes --model pe_core   # the second model, same keyframes
     python -m backend.scripts.embed_keyframes --force
 """
 
@@ -14,7 +15,14 @@ from tqdm import tqdm
 
 from backend.app.core.config import settings, split_csv
 from backend.app.core.library import library, parse_frame_id, video_fps
-from backend.app.services.embedding import embedder
+from backend.app.services.embedding import embedder as siglip_embedder
+from backend.app.services.pe_core import pe_embedder
+
+MODELS = {
+    "siglip2": (siglip_embedder, settings.embedding_dir),
+    "pe_core": (pe_embedder, settings.pe_embedding_dir),
+}
+embedder, output_dir = MODELS["siglip2"]
 
 
 def load_batch(paths):
@@ -25,7 +33,7 @@ def load_batch(paths):
     return embedder.preprocess_images(images)
 
 
-def pending_videos(groups: list[str], force: bool) -> list[str]:
+def pending_videos(groups: list[str], force: bool, output_dir) -> list[str]:
     videos = []
     for directory in sorted(settings.keyframe_dir.iterdir()):
         video_id = directory.name
@@ -33,7 +41,7 @@ def pending_videos(groups: list[str], force: bool) -> list[str]:
             continue
         if library.video_path(video_id) is None:
             logger.warning(f"{video_id}: no video file, skipped")
-        elif force or not (settings.embedding_dir / f"{video_id}.npz").exists():
+        elif force or not (output_dir / f"{video_id}.npz").exists():
             videos.append(video_id)
     return videos
 
@@ -44,9 +52,13 @@ def main():
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--model", choices=MODELS, default="siglip2")
     args = parser.parse_args()
 
-    videos = pending_videos(split_csv(args.groups), args.force)
+    # Data loader workers are forked and call load_batch, which reads these globals.
+    global embedder, output_dir
+    embedder, output_dir = MODELS[args.model]
+    videos = pending_videos(split_csv(args.groups), args.force, output_dir)
     if not videos:
         logger.info("Nothing to embed.")
         return
@@ -56,7 +68,7 @@ def main():
         paths[i : i + args.batch_size] for paths in frames.values() for i in range(0, len(paths), args.batch_size)
     ]
     embedder.load()
-    settings.embedding_dir.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
     total = sum(map(len, frames.values()))
     logger.info(f"Embedding {total} keyframes from {len(videos)} videos")
 
@@ -71,7 +83,7 @@ def main():
             # Batches arrive in order and never span two videos.
             if sum(map(len, done)) < len(frames[video_id]):
                 continue
-            target = settings.embedding_dir / f"{video_id}.npz"
+            target = output_dir / f"{video_id}.npz"
             partial = target.with_suffix(".partial.npz")
             np.savez(
                 partial,

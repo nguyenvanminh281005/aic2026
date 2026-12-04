@@ -13,22 +13,27 @@ import { getBenchmarkReport } from "@/lib/api";
 import { Latency, RetrievalMetrics, TrakeScores } from "@/types/benchmark";
 
 const LANGUAGES: Record<string, string> = {
-  en: "Tiếng Anh",
-  vi: "Tiếng Việt (không dịch)",
-  vi_translated: "Tiếng Việt, dịch sang Anh (mặc định)",
+  en: "Tiếng Anh · chỉ SigLIP2",
+  en_fused: "Tiếng Anh · SigLIP2 + PE-Core (mặc định)",
+  vi: "Tiếng Việt · chỉ SigLIP2, không dịch",
+  vi_translated: "Tiếng Việt · SigLIP2, có dịch",
+  vi_fused: "Tiếng Việt · có dịch, SigLIP2 + PE-Core (mặc định)",
 };
+const DEFAULT_RETRIEVAL = new Set(["en_fused", "vi_fused"]);
 const RETRIEVAL_COLUMNS = ["recall@1", "recall@5", "recall@10", "recall@100", "ndcg@10", "mrr", "video_recall@10"];
 const LATENCY_LABELS: Record<string, string> = {
-  text_encode: "Mã hóa câu truy vấn (GPU)",
+  text_encode_siglip: "Mã hóa câu truy vấn, chỉ SigLIP2 (GPU)",
+  text_encode: "Mã hóa câu truy vấn, SigLIP2 + PE-Core (GPU)",
   vector_search_top100: "Tìm top-100 trong Milvus",
   text_search_end_to_end: "Tìm bằng văn bản (tổng)",
-  image_encode: "Mã hóa một ảnh (GPU)",
+  image_encode: "Mã hóa một ảnh, hai model (GPU)",
   trake_search: "TRAKE (không refine)",
   translate_vi: "Dịch một câu tiếng Việt (GPU)",
   text_search_vi_end_to_end: "Tìm bằng câu tiếng Việt (tổng, có dịch)",
 };
 const MEMORY_LABELS: Record<string, string> = {
-  model_weights_gb: "VRAM: trọng số model",
+  model_weights_gb: "VRAM: SigLIP2",
+  pe_weights_gb: "VRAM: PE-Core",
   peak_text_query_gb: "VRAM đỉnh: một truy vấn văn bản",
   peak_image_batch32_gb: "VRAM đỉnh: batch 32 ảnh",
   translator_weights_gb: "VRAM: model dịch",
@@ -97,7 +102,7 @@ export default function BenchmarkPage() {
           caption={`Tìm frame bằng văn bản · ${report.retrieval.en?.queries ?? 0} truy vấn`}
           rows={retrievalRows}
           rowKey={(row) => row.lang}
-          highlight={(row) => row.lang === "vi_translated"}
+          highlight={(row) => DEFAULT_RETRIEVAL.has(row.lang)}
           columns={[
             { header: "Ngôn ngữ", cell: (row) => LANGUAGES[row.lang] ?? row.lang },
             ...RETRIEVAL_COLUMNS.map((key) => ({
@@ -109,6 +114,29 @@ export default function BenchmarkPage() {
           note="Recall@K: tỉ lệ truy vấn có frame đúng trong K kết quả đầu. nDCG@10 thưởng cho việc xếp frame đúng lên cao. MRR: trung bình nghịch đảo thứ hạng của frame đúng đầu tiên."
         />
       </Section>
+
+      {report.second_model && (
+        <Section
+          title="Chọn model thứ hai"
+          description="Model thứ hai mã hóa cùng các keyframe; điểm hai model được chuẩn hóa z-score rồi cộng có trọng số, nên Milvus vẫn chỉ tìm một lần."
+        >
+          <MetricTable
+            caption="nDCG@10 khi tìm chính xác trên toàn bộ keyframe"
+            rows={report.second_model.choice}
+            rowKey={(row) => row.setup}
+            highlight={(row) => row.setup.includes("(đang dùng)")}
+            columns={[
+              { header: "Cấu hình", cell: (row) => row.setup },
+              { header: "Tiếng Anh", numeric: true, cell: (row) => fixed(row.ndcg_en) },
+              { header: "Tiếng Việt", numeric: true, cell: (row) => fixed(row.ndcg_vi) },
+              { header: "Nửa không dùng để chọn trọng số (EN)", numeric: true, cell: (row) => fixed(row.held_out_en) },
+              { header: "Ảnh/giây", numeric: true, cell: (row) => (row.images_per_s === null ? "–" : String(row.images_per_s)) },
+              { header: "VRAM (GB)", numeric: true, cell: (row) => fixed(row.vram_gb, 1) },
+            ]}
+            note="Trọng số được chọn trên một nửa số truy vấn; cột thứ tư là điểm trên nửa còn lại, nên không bị chọn quá khớp. Trộn z-score tốt hơn RRF vì RRF bỏ mất khoảng cách giữa các điểm. Thêm MetaCLIP 2 làm model thứ ba không cải thiện thêm. jina-clip-v2 bị loại vì không chạy được với transformers 5."
+          />
+        </Section>
+      )}
 
       {report.translation && (
         <Section
@@ -162,13 +190,13 @@ export default function BenchmarkPage() {
             { header: "Đúng frame #1", numeric: true, cell: (row) => fixed(row["events@1"]) },
             { header: "Giây/truy vấn", numeric: true, cell: (row) => fixed(row.seconds_per_query, 2) },
           ]}
-          note="Tinh chỉnh giải mã đoạn video quanh mỗi sự kiện của 6 video đứng đầu rồi chấm lại từng frame bằng SigLIP2. Nó bị tắt mặc định vì quá chậm cho bản demo."
+          note="Tinh chỉnh giải mã đoạn video quanh mỗi sự kiện của 6 video đứng đầu rồi chấm lại từng frame. Đo khi hệ thống còn chỉ dùng SigLIP2, trước khi thêm PE-Core. Nó bị tắt mặc định vì quá chậm và làm điểm giảm."
         />
       )}
 
       <Section
         title="Vector database"
-        description={`Đang dùng ${report.ann.current}, cosine. Recall@100: tỉ lệ top-100 của Milvus trùng với top-100 tìm chính xác.`}
+        description={`Đang dùng ${report.ann.current}, tích vô hướng trên vector trộn. Recall@100: tỉ lệ top-100 của Milvus trùng với top-100 tìm chính xác.`}
       >
         <MetricTable
           caption="Loại index"
@@ -201,7 +229,10 @@ export default function BenchmarkPage() {
             caption="Bộ nhớ và thông lượng"
             rows={[
               ...Object.entries(report.memory).map(([name, value]) => ({ name: MEMORY_LABELS[name] ?? name, value: `${fixed(value, 2)} GB` })),
-              { name: `Encode ảnh (batch ${report.throughput.batch_size}, gồm tiền xử lý)`, value: `${report.throughput.image_embedding_per_second} ảnh/giây` },
+              { name: `Encode ảnh SigLIP2 (batch ${report.throughput.batch_size}, gồm tiền xử lý)`, value: `${report.throughput.image_embedding_per_second} ảnh/giây` },
+              ...(report.throughput.pe_image_embedding_per_second
+                ? [{ name: "Encode ảnh PE-Core", value: `${report.throughput.pe_image_embedding_per_second} ảnh/giây` }]
+                : []),
               {
                 name: "Giải mã frame chính xác (PyAV)",
                 value: `${report.decoding.pyav_ms_per_frame} ms/frame`,
@@ -233,6 +264,12 @@ export default function BenchmarkPage() {
         <dl className="grid flex-1 gap-x-8 gap-y-2 sm:grid-cols-2">
           {[
             ["Model", `${report.model.name} · ${report.model.parameters_m}M tham số · ${report.model.dtype} · ${report.model.embedding_dim} chiều`],
+            ...(report.model.second
+              ? [[
+                  "Model thứ hai",
+                  `${report.model.second.name.replace("hf-hub:", "")} · ${report.model.second.parameters_m}M tham số · ${report.model.second.dtype} · ${report.model.second.embedding_dim} chiều · trọng số ${(1 - (report.model.siglip_weight ?? 0.6)).toFixed(1)}`,
+                ]]
+              : []),
             ["GPU", `${report.hardware.gpu ?? "không có"}${report.hardware.gpu_memory_gb ? ` · ${report.hardware.gpu_memory_gb} GB` : ""}`],
             ["CPU", report.hardware.cpu],
             ["Phần mềm", `Python ${report.hardware.python} · torch ${report.hardware.torch}`],

@@ -1,4 +1,4 @@
-"""Milvus collection holding one SigLIP2 vector (plus optional OCR/ASR text) per keyframe."""
+"""Milvus collection holding one fused SigLIP2 + PE-Core vector (plus optional OCR/ASR text) per keyframe."""
 
 import re
 import threading
@@ -15,6 +15,8 @@ MAX_FRAMES_PER_VIDEO = 16384
 # exact top-100 (see scripts/run_benchmark.py). Small next to the ~110 ms of Vietnamese
 # translation; switch to HNSW once the collection reaches a few hundred thousand keyframes.
 INDEX_TYPE = "FLAT"
+# Fused vectors (services/fusion.py) score by inner product; see FusionSpace.
+METRIC = "IP"
 INDEX_PARAMS = {"FLAT": {}, "HNSW": {"M": 16, "efConstruction": 200}}
 SEARCH_EF = 800  # HNSW only
 TEXT_FIELDS = ("ocr_text", "asr_text")
@@ -72,7 +74,7 @@ class VectorStore:
 
         index = client.prepare_index_params()
         index.add_index(
-            "embedding", index_type=self.index_type, metric_type="COSINE", params=INDEX_PARAMS[self.index_type]
+            "embedding", index_type=self.index_type, metric_type=METRIC, params=INDEX_PARAMS[self.index_type]
         )
         for field in ("video_id", *TEXT_FIELDS):
             index.add_index(field, index_type="INVERTED")
@@ -94,13 +96,13 @@ class VectorStore:
         return rows[0]["count(*)"]
 
     def search(self, vectors, limit: int, ef: int = SEARCH_EF) -> list[list[dict]]:
-        """Nearest keyframes for each query vector, each row carrying a cosine `score`."""
+        """Nearest keyframes for each query vector, each row carrying its fused `score`."""
         params = {"ef": max(ef, limit)} if self.index_type == "HNSW" else {}
         results = self._ready().search(
             self.collection,
             data=[vector.tolist() for vector in vectors],
             anns_field="embedding",
-            search_params={"metric_type": "COSINE", "params": params},
+            search_params={"metric_type": METRIC, "params": params},
             limit=limit,
             output_fields=FIELDS,
         )
@@ -149,5 +151,5 @@ class VectorStore:
 vector_store = VectorStore(
     f"http://{settings.MILVUS_HOST}:{settings.MILVUS_PORT}",
     settings.COLLECTION,
-    settings.EMBEDDING_DIM,
+    settings.fused_dim,
 )

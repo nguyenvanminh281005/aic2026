@@ -27,11 +27,12 @@ from backend.app.core.config import settings
 from backend.app.core.library import library
 from backend.app.db.vector_store import INDEX_PARAMS, INDEX_TYPE, TEXT_FIELDS, VectorStore, vector_store
 from backend.app.services.embedding import embedder
+from backend.app.services.fusion import FusedEncoder, load_keyframe_embeddings, space
 from backend.app.services.lazy_model import LazyModel
+from backend.app.services.pe_core import pe_embedder
 from backend.app.services.translation import QueryEncoder, Translator
 from backend.app.services.trake.service import TrakeService
-from backend.scripts.build_trake_benchmark import load_embeddings
-from backend.scripts.eval_trake import CachedEmbedder, MemoryStore, score
+from backend.scripts.eval_trake import CachedEmbedder, MemoryStore, score, views
 
 K_VALUES = (1, 5, 10, 50, 100)
 LANGUAGES = {"en": "English", "vi": "Tiếng Việt"}
@@ -44,7 +45,19 @@ TRAKE_VARIANTS = [
     ("Chuẩn hóa + λ 0.01 + keyframe thay thế", {}),
     ("+ khoảng cách tối đa 60 giây", {"max_gap_seconds": 60.0}),
 ]
-TRANSLATED_VARIANT = "Chuẩn hóa + λ 0.01 + keyframe thay thế + dịch câu tiếng Việt (mặc định)"
+TRANSLATED_VARIANT = "+ dịch câu tiếng Việt"
+FUSED_VARIANT = "+ dịch câu tiếng Việt + PE-Core (mặc định)"
+
+# Second models compared on 2026-12-04 with exact search over the same keyframes
+# (nDCG@10 of the fused ranking; "held-out" is the half of the queries the weight was
+# not chosen on). jina-clip-v2 was dropped: its remote code does not load in transformers 5.
+SECOND_MODEL_CHOICE = [
+    {"setup": "Chỉ SigLIP2", "ndcg_en": 0.6608, "ndcg_vi": 0.5997, "held_out_en": 0.6106, "images_per_s": 44, "vram_gb": 3.3},
+    {"setup": "+ MetaCLIP 2 H/14-378 (z-score)", "ndcg_en": 0.6841, "ndcg_vi": 0.6363, "held_out_en": 0.6388, "images_per_s": 39, "vram_gb": 4.9},
+    {"setup": "+ PE-Core L/14-336, trộn bằng RRF", "ndcg_en": 0.7008, "ndcg_vi": 0.6387, "held_out_en": 0.6539, "images_per_s": 76, "vram_gb": 2.5},
+    {"setup": "+ PE-Core L/14-336, trộn z-score (đang dùng)", "ndcg_en": 0.7455, "ndcg_vi": 0.6692, "held_out_en": 0.7172, "images_per_s": 76, "vram_gb": 2.5},
+    {"setup": "+ PE-Core + MetaCLIP 2 (ba model)", "ndcg_en": 0.7440, "ndcg_vi": 0.6729, "held_out_en": 0.7098, "images_per_s": None, "vram_gb": 7.4},
+]
 
 # Vietnamese → English translators compared on 2026-12-04 with the same 206 descriptions
 # (Recall@1 / nDCG@10 of the translated text alone; latency of one prompt on the RTX 5060 Ti).
@@ -93,11 +106,11 @@ def gpu_peak(fn) -> float:
     return round(torch.cuda.max_memory_allocated() / 2**30, 3)
 
 
-def retrieval_metrics(queries, videos, lang: str, encoder=embedder) -> dict:
+def retrieval_metrics(queries, videos, lang: str, encoder, store=vector_store) -> dict:
     """Each event description is a query; its relevant keyframes are those inside the ground-truth window."""
     events = [(q["video_id"], e) for q in queries for e in q["events"]]
     vectors = encoder.encode_texts([e[lang] for _, e in events])
-    results = vector_store.search(vectors, max(K_VALUES))
+    results = store.search(vectors, max(K_VALUES))
     recall = {k: 0.0 for k in K_VALUES}
     ndcg, mrr, video_hit = [], [], 0.0
     for (video_id, event), hits in zip(events, results):
@@ -139,12 +152,12 @@ def _search_sweep(store, vectors, exact, ef=None) -> dict:
     return {"recall@100": round(float(np.mean(overlaps)), 4), **percentiles(samples)}
 
 
-def ann_recall(queries, videos, matrix: np.ndarray, frame_ids: list[str]) -> dict:
+def ann_recall(queries, videos, matrix: np.ndarray, frame_ids: list[str], encoder) -> dict:
     """Overlap of the Milvus top-100 with the exact top-100: the served index, and HNSW for comparison.
 
     The HNSW numbers come from a temporary copy of the collection, dropped afterwards.
     """
-    vectors = embedder.encode_texts([e["en"] for q in queries for e in q["events"]])
+    vectors = encoder.encode_texts([e["en"] for q in queries for e in q["events"]])
     exact = [{frame_ids[i] for i in np.argpartition(-(matrix @ v), 100)[:100]} for v in vectors]
 
     rows = []
@@ -189,15 +202,19 @@ def ann_recall(queries, videos, matrix: np.ndarray, frame_ids: list[str]) -> dic
     }
 
 
-def trake_table(queries, videos, query_encoder) -> list[dict]:
-    plain = TrakeService(store=MemoryStore(videos), embedder=CachedEmbedder(), library=library)
-    translated = TrakeService(store=MemoryStore(videos), embedder=CachedEmbedder(query_encoder), library=library)
+def trake_table(queries, siglip_videos, fused_videos, query_encoder, fused_encoder) -> list[dict]:
+    plain = TrakeService(store=MemoryStore(siglip_videos), embedder=CachedEmbedder(), library=library)
+    translated = TrakeService(store=MemoryStore(siglip_videos), embedder=CachedEmbedder(query_encoder), library=library)
+    fused = TrakeService(store=MemoryStore(fused_videos), embedder=CachedEmbedder(fused_encoder), library=library)
     variants = [(name, overrides, plain) for name, overrides in TRAKE_VARIANTS]
-    variants.insert(4, (TRANSLATED_VARIANT, {"translate_queries": True}, translated))
+    variants[4:4] = [
+        (TRANSLATED_VARIANT, {"translate_queries": True}, translated),
+        (FUSED_VARIANT, {"translate_queries": True, "second_model": "pe_core"}, fused),
+    ]
     rows = []
     for name, overrides, service in variants:
         row = {"variant": name, "settings": overrides}
-        overrides = {k: v for k, v in overrides.items() if k != "translate_queries"}
+        overrides = {k: v for k, v in overrides.items() if k not in ("translate_queries", "second_model")}
         for lang in LANGUAGES:
             started = time.perf_counter()
             scores = [score(service.search([e[lang] for e in q["events"]], refine=False, **overrides), q) for q in queries]
@@ -212,9 +229,9 @@ def trake_table(queries, videos, query_encoder) -> list[dict]:
     return rows
 
 
-def refine_table(queries, videos, count: int) -> dict:
+def refine_table(queries, videos, count: int, encoder) -> dict:
     """Default TRAKE with and without decoding the video around each event, on the first `count` queries."""
-    service = TrakeService(store=MemoryStore(videos), embedder=CachedEmbedder(), library=library)
+    service = TrakeService(store=MemoryStore(videos), embedder=CachedEmbedder(encoder), library=library)
     subset = queries[:count]
     rows = []
     for name, refine in (("Keyframe (mặc định)", False), ("Tinh chỉnh từ video", True)):
@@ -307,35 +324,46 @@ def main():
 
     benchmark = json.loads(Path(args.benchmark).read_text())
     queries = benchmark["queries"]
-    videos = load_embeddings()
-    matrix = np.concatenate([v["embedding"] for v in videos.values()])
-    frame_ids = [f"{vid}_frame_{f:06d}" for vid, v in videos.items() for f in v["frame_idx"]]
+    siglip_videos, fused_videos = views(load_keyframe_embeddings())
+    matrix = np.concatenate([v["embedding"] for v in fused_videos.values()])
+    frame_ids = [f"{vid}_frame_{f:06d}" for vid, v in fused_videos.items() for f in v["frame_idx"]]
 
     import torch
 
+    def describe(model, name):
+        return {
+            "name": name,
+            "parameters_m": round(sum(p.numel() for p in model.parameters()) / 1e6, 1),
+            "dtype": str(next(model.parameters()).dtype).replace("torch.", ""),
+        }
+
     embedder.load()
-    model_info = {
-        "name": settings.SIGLIP_MODEL,
-        "parameters_m": round(sum(p.numel() for p in embedder._model.parameters()) / 1e6, 1),
-        "dtype": str(embedder._model.dtype).replace("torch.", ""),
-        "embedding_dim": settings.EMBEDDING_DIM,
-    }
     siglip_weights_gb = round(torch.cuda.memory_allocated() / 2**30, 3)
+    pe_embedder.load()
+    pe_weights_gb = round(torch.cuda.memory_allocated() / 2**30 - siglip_weights_gb, 3)
+    model_info = {
+        **describe(embedder._model, settings.SIGLIP_MODEL),
+        "embedding_dim": settings.SIGLIP_DIM,
+        "second": {**describe(pe_embedder._model, settings.PE_MODEL), "embedding_dim": settings.PE_DIM},
+        "siglip_weight": settings.SIGLIP_WEIGHT,
+    }
     translator = Translator(settings.TRANSLATION_MODEL)
     query_encoder = QueryEncoder(embedder, translator, settings.TRANSLATION_WEIGHT)
+    fused_encoder = FusedEncoder(space, siglip_text=query_encoder, pe=pe_embedder, translator=translator, siglip=embedder)
     sample_texts = [queries[0]["events"][0]["en"]]
     keyframes = sorted(settings.keyframe_dir.glob("L22_V030/*.jpg"))[:64]
     images = [Image.open(p).convert("RGB") for p in keyframes]
-    query_vector = embedder.encode_texts(sample_texts)
+    query_vector = fused_encoder.encode_texts(sample_texts)
 
     logger.info("Latency and memory")
-    trake = TrakeService(embedder=query_encoder)  # real Milvus store, as served by the API
+    trake = TrakeService(embedder=fused_encoder)  # real Milvus store, as served by the API
     trake_events = [e["en"] for e in queries[0]["events"]]
     latency = {
-        "text_encode": timed(lambda: embedder.encode_texts(sample_texts), runs=50),
+        "text_encode_siglip": timed(lambda: embedder.encode_texts(sample_texts), runs=50),
+        "text_encode": timed(lambda: fused_encoder.encode_texts(sample_texts), runs=50),
         "vector_search_top100": timed(lambda: vector_store.search(query_vector, 100), runs=50),
-        "text_search_end_to_end": timed(lambda: vector_store.search(embedder.encode_texts(sample_texts), 100), runs=50),
-        "image_encode": timed(lambda: embedder.encode_images(images[:1]), runs=20),
+        "text_search_end_to_end": timed(lambda: vector_store.search(fused_encoder.encode_texts(sample_texts), 100), runs=50),
+        "image_encode": timed(lambda: fused_encoder.image_queries(images[:1]), runs=20),
         "trake_search": timed(lambda: trake.search(trake_events, refine=False), runs=10, warmup=1),
     }
     # The translation cache would hide the model; every run gets a prompt it has not seen.
@@ -343,37 +371,49 @@ def main():
     translator.load()
     latency["translate_vi"] = timed(lambda: translator.translate([next(vi_texts)]), runs=30)
     latency["text_search_vi_end_to_end"] = timed(
-        lambda: vector_store.search(query_encoder.encode_texts([next(vi_texts)]), 100), runs=30
+        lambda: vector_store.search(fused_encoder.encode_texts([next(vi_texts)]), 100), runs=30
     )
-    started = time.perf_counter()
-    embedder.encode_images(images)
-    throughput = round(len(images) / (time.perf_counter() - started), 1)
+    throughput = {}
+    for name, model in (("siglip2", embedder), ("pe_core", pe_embedder)):
+        started = time.perf_counter()
+        model.encode_images(images)
+        throughput[name] = round(len(images) / (time.perf_counter() - started), 1)
     vram = {
         "model_weights_gb": siglip_weights_gb,
-        "peak_text_query_gb": gpu_peak(lambda: embedder.encode_texts(sample_texts)),
+        "pe_weights_gb": pe_weights_gb,
+        "peak_text_query_gb": gpu_peak(lambda: fused_encoder.encode_texts(sample_texts)),
         "peak_image_batch32_gb": gpu_peak(lambda: embedder.encode_images(images[:32])),
     }
     vram["translator_weights_gb"] = round(sum(p.numel() * p.element_size() for p in translator._model.parameters()) / 2**30, 3)
-    idle = idle_unload([embedder, translator], warm=lambda: query_encoder.encode_texts(["một người đàn ông đang đi xe đạp"]))
+    idle = idle_unload(
+        [embedder, pe_embedder, translator], warm=lambda: fused_encoder.encode_texts(["một người đàn ông đang đi xe đạp"])
+    )
 
     logger.info("Retrieval quality")
-    retrieval = {lang: retrieval_metrics(queries, videos, lang) for lang in LANGUAGES}
-    retrieval["vi_translated"] = retrieval_metrics(queries, videos, "vi", encoder=query_encoder)
+    siglip_store = MemoryStore(siglip_videos)
+    retrieval = {
+        "en": retrieval_metrics(queries, siglip_videos, "en", embedder, siglip_store),
+        "en_fused": retrieval_metrics(queries, siglip_videos, "en", fused_encoder),
+        "vi": retrieval_metrics(queries, siglip_videos, "vi", embedder, siglip_store),
+        "vi_translated": retrieval_metrics(queries, siglip_videos, "vi", query_encoder, siglip_store),
+        "vi_fused": retrieval_metrics(queries, siglip_videos, "vi", fused_encoder),
+    }
     logger.info("ANN accuracy")
-    ann = ann_recall(queries, videos, matrix, frame_ids)
+    ann = ann_recall(queries, fused_videos, matrix, frame_ids, fused_encoder)
     logger.info("TRAKE variants")
-    trake_rows = trake_table(queries, videos, query_encoder)
+    trake_rows = trake_table(queries, siglip_videos, fused_videos, query_encoder, fused_encoder)
     if args.refine:
-        refine = refine_table(queries, videos, args.refine)
+        refine = refine_table(queries, fused_videos, args.refine, fused_encoder)
     else:  # keep the last (slow) measurement instead of dropping it from the page
         previous = Path(args.output)
         refine = json.loads(previous.read_text()).get("trake_refine") if previous.exists() else None
     logger.info("Video decoding")
     decoding = decode_benchmark()
 
-    baseline, default = trake_rows[0], trake_rows[3]
-    translated = next(row for row in trake_rows if row["variant"] == TRANSLATED_VARIANT)
-    vi, vi_translated = retrieval["vi"], retrieval["vi_translated"]
+    baseline = trake_rows[0]
+    default = next(row for row in trake_rows if row["variant"] == FUSED_VARIANT)
+    en, en_fused = retrieval["en"], retrieval["en_fused"]
+    vi, vi_translated, vi_fused = retrieval["vi"], retrieval["vi_translated"], retrieval["vi_fused"]
     ann_by_ef = {row["ef"]: row for row in ann["rows"]}
     served = ann["rows"][-1]
     improvements = [
@@ -386,30 +426,31 @@ def main():
                       f"{ann_by_ef[PREVIOUS_EF]['p50_ms']} → {served['p50_ms']} ms.",
         },
         {
+            "area": "Model thứ hai",
+            "title": "Tìm frame bằng câu tiếng Anh: nDCG@10",
+            "before": en["ndcg@10"], "after": en_fused["ndcg@10"], "unit": "", "higher_is_better": True,
+            "detail": f"Trộn SigLIP2 với PE-Core L/14-336 theo z-score ({settings.SIGLIP_WEIGHT:g}/{1 - settings.SIGLIP_WEIGHT:g}); "
+                      f"Recall@1 {en['recall@1']} → {en_fused['recall@1']}. Thêm p50 "
+                      f"{latency['text_encode']['p50_ms'] - latency['text_encode_siglip']['p50_ms']:.0f} ms mỗi truy vấn.",
+        },
+        {
+            "area": "Tiếng Việt",
+            "title": "Tìm frame bằng câu tiếng Việt: Recall@1",
+            "before": vi["recall@1"], "after": vi_fused["recall@1"], "unit": "", "higher_is_better": True,
+            "detail": f"Dịch sang tiếng Anh bằng envit5: {vi['recall@1']} → {vi_translated['recall@1']}; "
+                      f"thêm PE-Core: → {vi_fused['recall@1']}. nDCG@10 {vi['ndcg@10']} → {vi_fused['ndcg@10']}.",
+        },
+        {
             "area": "TRAKE",
             "title": "Điểm TRAKE tiếng Anh (mean R@1,5,20,50,100)",
             "before": baseline["en"]["score"], "after": default["en"]["score"], "unit": "", "higher_is_better": True,
-            "detail": "Chuẩn hóa điểm từng sự kiện, λ 0.01/giây, thêm keyframe thay thế quanh mỗi sự kiện.",
+            "detail": "Chuẩn hóa điểm từng sự kiện, λ 0.01/giây, keyframe thay thế quanh mỗi sự kiện, rồi thêm PE-Core.",
         },
         {
             "area": "TRAKE",
             "title": "Điểm TRAKE tiếng Việt",
             "before": baseline["vi"]["score"], "after": default["vi"]["score"], "unit": "", "higher_is_better": True,
-            "detail": "Cùng thay đổi; tiếng Việt hưởng lợi nhiều nhất từ việc chuẩn hóa điểm.",
-        },
-        {
-            "area": "Tiếng Việt",
-            "title": "Tìm frame bằng câu tiếng Việt: Recall@1",
-            "before": vi["recall@1"], "after": vi_translated["recall@1"], "unit": "", "higher_is_better": True,
-            "detail": f"Dịch câu sang tiếng Anh bằng envit5 rồi trộn với câu gốc; nDCG@10 {vi['ndcg@10']} → "
-                      f"{vi_translated['ndcg@10']} (tiếng Anh: {retrieval['en']['ndcg@10']}). "
-                      f"Thêm p50 {latency['translate_vi']['p50_ms']:.0f} ms mỗi truy vấn.",
-        },
-        {
-            "area": "Tiếng Việt",
-            "title": "Điểm TRAKE tiếng Việt khi dịch câu",
-            "before": default["vi"]["score"], "after": translated["vi"]["score"], "unit": "", "higher_is_better": True,
-            "detail": "Cùng thuật toán TRAKE mặc định; chỉ khác là các sự kiện tiếng Việt được dịch trước khi mã hóa.",
+            "detail": "Cùng các thay đổi, cộng với dịch câu tiếng Việt sang tiếng Anh.",
         },
         {
             "area": "Bộ nhớ",
@@ -441,8 +482,8 @@ def main():
         "model": model_info,
         "index": {
             "keyframes": vector_store.count(),
-            "videos": len(videos),
-            "type": f"{INDEX_TYPE}, cosine",
+            "videos": len(fused_videos),
+            "type": f"{INDEX_TYPE}, tích vô hướng trên vector trộn SigLIP2 + PE-Core",
             "embeddings_mb": round(matrix.nbytes / 2**20, 1),
         },
         "dataset": {
@@ -457,6 +498,7 @@ def main():
         "ann": ann,
         "trake": trake_rows,
         "trake_refine": refine,
+        "second_model": {"choice": SECOND_MODEL_CHOICE},
         "translation": {
             "model": settings.TRANSLATION_MODEL,
             "weight": settings.TRANSLATION_WEIGHT,
@@ -464,7 +506,11 @@ def main():
         },
         "idle_unload": {"idle_minutes": settings.MODEL_IDLE_MINUTES, **idle},
         "latency": latency,
-        "throughput": {"image_embedding_per_second": throughput, "batch_size": len(images)},
+        "throughput": {
+            "image_embedding_per_second": throughput["siglip2"],
+            "pe_image_embedding_per_second": throughput["pe_core"],
+            "batch_size": len(images),
+        },
         "memory": vram,
         "decoding": decoding,
         "improvements": improvements,

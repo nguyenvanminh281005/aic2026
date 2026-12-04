@@ -1,6 +1,6 @@
 """Score TRAKE variants on a benchmark file with the official metric.
 
-Runs against the .npz embeddings in memory, so Milvus is not needed.
+Runs against the .npz embeddings in memory (fused SigLIP2 + PE-Core, as served), so Milvus is not needed.
 
     python -m backend.scripts.eval_trake --lang en
     python -m backend.scripts.eval_trake --lang vi --refine --limit 20
@@ -17,9 +17,9 @@ from loguru import logger
 from backend.app.core.config import settings
 from backend.app.core.library import library
 from backend.app.services.embedding import embedder
+from backend.app.services.fusion import MODEL_NAMES, encoder, load_keyframe_embeddings, space
 from backend.app.services.trake.core import evaluate
 from backend.app.services.trake.service import TrakeService
-from backend.scripts.build_trake_benchmark import load_embeddings
 
 # Name -> overrides of TrakeService.search defaults.
 VARIANTS = {
@@ -39,6 +39,7 @@ class MemoryStore:
     def __init__(self, videos):
         self.videos = videos
         self.owner = np.concatenate([[v] * len(d["frame_idx"]) for v, d in videos.items()])
+        self.frames = np.concatenate([d["frame_idx"] for d in videos.values()])
         self.matrix = np.concatenate([d["embedding"] for d in videos.values()])
 
     def search(self, vectors, limit):
@@ -46,7 +47,9 @@ class MemoryStore:
         for scores in np.asarray(vectors) @ self.matrix.T:
             top = np.argpartition(-scores, limit)[:limit]
             top = top[np.argsort(-scores[top])]
-            results.append([{"video_id": self.owner[i], "score": float(scores[i])} for i in top])
+            results.append(
+                [{"video_id": self.owner[i], "frame_idx": int(self.frames[i]), "score": float(scores[i])} for i in top]
+            )
         return results
 
     def video_frames(self, video_id, with_embedding=False):
@@ -55,6 +58,16 @@ class MemoryStore:
             {"video_id": video_id, "frame_idx": int(f), "fps": data["fps"], "embedding": e}
             for f, e in zip(data["frame_idx"], data["embedding"])
         ]
+
+
+def views(videos, fusion_space=space) -> tuple[dict, dict]:
+    """The same keyframes as SigLIP2-only vectors and as fused vectors, in MemoryStore's format."""
+    siglip, fused = {}, {}
+    for video_id, data in videos.items():
+        base = {"frame_idx": data["frame_idx"], "fps": data["fps"]}
+        siglip[video_id] = {**base, "embedding": data["siglip2"]}
+        fused[video_id] = {**base, "embedding": fusion_space.keyframes([data[name] for name in MODEL_NAMES])}
+    return siglip, fused
 
 
 class CachedEmbedder:
@@ -98,7 +111,8 @@ def main():
 
     queries = json.loads(Path(args.benchmark).read_text())["queries"]
     queries = queries[: args.limit or None]
-    service = TrakeService(store=MemoryStore(load_embeddings()), embedder=CachedEmbedder(), library=library)
+    _, fused = views(load_keyframe_embeddings())
+    service = TrakeService(store=MemoryStore(fused), embedder=CachedEmbedder(encoder), library=library)
     names = [n.strip() for n in args.variants.split(",") if n.strip()] or list(VARIANTS)
 
     print(f"{len(queries)} queries, lang={args.lang}, refine={args.refine}")

@@ -13,14 +13,19 @@ class Settings(BaseSettings):
 
     MILVUS_HOST: str = "localhost"
     MILVUS_PORT: int = 19530
-    COLLECTION: str = "aic2026_siglip2"
+    COLLECTION: str = "aic2026_fused"
 
     DATA_DIR: Path = PROJECT_ROOT / "data_aic"
     # Only these video groups are indexed (comma separated).
     VIDEO_GROUPS: str = "L21,L22,L24"
 
     SIGLIP_MODEL: str = "google/siglip2-so400m-patch14-384"
-    EMBEDDING_DIM: int = 1152
+    SIGLIP_DIM: int = 1152
+    # Second encoder, fused with SigLIP2 (see services/fusion.py).
+    PE_MODEL: str = "hf-hub:timm/PE-Core-L-14-336"
+    PE_DIM: int = 1024
+    # Weight of SigLIP2 in the fused score; PE-Core gets the rest.
+    SIGLIP_WEIGHT: float = 0.6
     EMBEDDING_BATCH_SIZE: int = 32
 
     # Vietnamese prompts are translated to English, the language SigLIP2 matches best,
@@ -44,6 +49,18 @@ class Settings(BaseSettings):
     @property
     def embedding_dir(self) -> Path:
         return self.DATA_DIR / "embeddings" / "siglip2"
+
+    @property
+    def pe_embedding_dir(self) -> Path:
+        return self.DATA_DIR / "embeddings" / "pe_core"
+
+    @property
+    def fusion_stats_path(self) -> Path:
+        return self.DATA_DIR / "embeddings" / "fusion_stats.npz"
+
+    @property
+    def fused_dim(self) -> int:
+        return self.SIGLIP_DIM + self.PE_DIM
 
     @property
     def video_groups(self) -> list[str]:
