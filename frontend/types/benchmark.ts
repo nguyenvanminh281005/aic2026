@@ -1,0 +1,62 @@
+export interface Latency {
+  p50_ms: number;
+  p95_ms: number;
+  mean_ms: number;
+  runs: number;
+}
+
+export interface RetrievalMetrics {
+  queries: number;
+  "recall@1": number;
+  "recall@5": number;
+  "recall@10": number;
+  "recall@50": number;
+  "recall@100": number;
+  "ndcg@10": number;
+  mrr: number;
+  "video_recall@10"?: number;
+  [key: string]: number | undefined;
+}
+
+export interface TrakeScores {
+  score: number;
+  "video@1": number;
+  "events@1": number;
+  seconds_per_query: number;
+}
+
+export interface Improvement {
+  area: string;
+  title: string;
+  before: number | null;
+  after: number;
+  unit: string;
+  higher_is_better: boolean;
+  detail: string;
+}
+
+export interface BenchmarkReport {
+  generated_at: string;
+  hardware: { python: string; torch: string; cpu: string; gpu?: string; gpu_memory_gb?: number };
+  model: { name: string; parameters_m: number; dtype: string; embedding_dim: number };
+  index: { keyframes: number; videos: number; type: string; embeddings_mb: number };
+  dataset: { description: string; queries: number; events: number; window_seconds: number };
+  retrieval: Record<string, RetrievalMetrics>;
+  ann: {
+    current_ef: number;
+    previous_ef: number;
+    sweep: ({ ef: number; "recall@100": number } & Latency)[];
+    brute_force_cpu_latency: Latency;
+  };
+  trake: ({ variant: string } & Record<string, TrakeScores | string | object>)[];
+  trake_refine: {
+    queries: number;
+    language: string;
+    rows: { variant: string; score: number; "events@1": number; seconds_per_query: number }[];
+  } | null;
+  latency: Record<string, Latency>;
+  throughput: { image_embedding_per_second: number; batch_size: number };
+  memory: Record<string, number>;
+  decoding: { video: string; frames: number; pyav_ms_per_frame: number; decord_ms_per_frame?: number; pixel_identical?: boolean };
+  improvements: Improvement[];
+}

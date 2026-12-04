@@ -51,6 +51,11 @@ class ApiTests(unittest.TestCase):
     def test_url_based_image_search_is_gone(self):
         self.assertEqual(self.client.post("/similarity-url", json={}).status_code, 404)
 
+    def test_benchmark_report_missing(self):
+        with patch("backend.app.api.benchmarks.settings") as settings:
+            settings.DATA_DIR = Path(self.tmp.name)
+            self.assertEqual(self.client.get("/api/benchmarks").status_code, 404)
+
     def test_frame_id_round_trip(self):
         self.assertEqual(parse_frame_id("L21_V001_frame_000420"), ("L21_V001", 420))
 

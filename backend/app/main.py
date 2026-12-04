@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pymilvus.exceptions import MilvusException
 
-from backend.app.api import media, search, trake
+from backend.app.api import benchmarks, media, search, trake
 from backend.app.core.config import settings
 from backend.app.core.library import library
 from backend.app.db.vector_store import vector_store
@@ -50,5 +50,5 @@ def health():
     }
 
 
-for module in (search, media, trake):
+for module in (search, media, trake, benchmarks):
     app.include_router(module.router, prefix="/api")

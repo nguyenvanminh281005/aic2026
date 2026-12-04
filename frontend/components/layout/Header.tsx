@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileSpreadsheet, ListOrdered, Search, Target } from "lucide-react";
+import { FileSpreadsheet, Gauge, ListOrdered, Search, Target } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const navigation = [
   { href: "/search", label: "Tìm kiếm", icon: Search },
   { href: "/trake", label: "TRAKE", icon: ListOrdered },
   { href: "/create-csv", label: "Tạo CSV", icon: FileSpreadsheet },
+  { href: "/benchmark", label: "Benchmark", icon: Gauge },
 ];
 
 export default function Header() {

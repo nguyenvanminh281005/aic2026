@@ -1,0 +1,205 @@
+"use client";
+
+import { Cpu, Gauge } from "lucide-react";
+import ImprovementCard from "@/components/benchmark/ImprovementCard";
+import MetricTable from "@/components/benchmark/MetricTable";
+import PageHeader from "@/components/layout/PageHeader";
+import Alert from "@/components/ui/Alert";
+import Card from "@/components/ui/Card";
+import EmptyState from "@/components/ui/EmptyState";
+import Spinner from "@/components/ui/Spinner";
+import { useAsync } from "@/hooks/useAsync";
+import { getBenchmarkReport } from "@/lib/api";
+import { Latency, RetrievalMetrics, TrakeScores } from "@/types/benchmark";
+
+const LANGUAGES: Record<string, string> = { en: "Tiếng Anh", vi: "Tiếng Việt" };
+const RETRIEVAL_COLUMNS = ["recall@1", "recall@5", "recall@10", "recall@100", "ndcg@10", "mrr", "video_recall@10"];
+const LATENCY_LABELS: Record<string, string> = {
+  text_encode: "Mã hóa câu truy vấn (GPU)",
+  vector_search_top100: "Tìm top-100 trong Milvus",
+  text_search_end_to_end: "Tìm bằng văn bản (tổng)",
+  image_encode: "Mã hóa một ảnh (GPU)",
+  trake_search: "TRAKE (không refine)",
+};
+const MEMORY_LABELS: Record<string, string> = {
+  model_weights_gb: "VRAM: trọng số model",
+  peak_text_query_gb: "VRAM đỉnh: một truy vấn văn bản",
+  peak_image_batch32_gb: "VRAM đỉnh: batch 32 ảnh",
+};
+
+const loadReport = () => getBenchmarkReport();
+/** Fixed decimals keep table columns aligned. */
+const fixed = (value: number, digits = 3) => value.toFixed(digits);
+
+function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-3">
+      <div>
+        <h2 className="text-base font-semibold">{title}</h2>
+        {description && <p className="text-sm text-fg-muted">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export default function BenchmarkPage() {
+  const { data: report, error, isLoading } = useAsync("report", loadReport);
+
+  if (isLoading) return <Spinner label="Đang tải kết quả benchmark..." />;
+  if (error || !report) {
+    return (
+      <div className="p-4 sm:p-6">
+        <PageHeader title="Benchmark" />
+        {error?.includes("404") ? (
+          <EmptyState icon={Gauge} title="Chưa có kết quả" description="Chạy backend/scripts/run_benchmark.py để tạo báo cáo." />
+        ) : (
+          <Alert>{error}</Alert>
+        )}
+      </div>
+    );
+  }
+
+  const trakeRows = report.trake.map((row) => ({
+    variant: row.variant,
+    en: row.en as TrakeScores,
+    vi: row.vi as TrakeScores,
+    isDefault: row.variant.includes("(mặc định)"),
+  }));
+  const retrievalRows = Object.entries(report.retrieval).map(([lang, metrics]) => ({ lang, metrics }));
+  const latencyRows = Object.entries(report.latency).map(([name, value]) => ({ name, value }));
+  const generated = new Date(report.generated_at).toLocaleString("vi-VN");
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-8 p-4 sm:p-6">
+      <PageHeader
+        title="Benchmark"
+        description={`Đo trên ${report.index.keyframes.toLocaleString("vi-VN")} keyframe của ${report.index.videos} video · cập nhật ${generated}`}
+      />
+
+      <Section title="Đã cải tiến được gì" description="So sánh trước và sau khi tái cấu trúc, cùng một máy và cùng bộ dữ liệu.">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {report.improvements.map((item) => (
+            <ImprovementCard key={item.title} item={item} />
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Chất lượng tìm kiếm" description={`Mỗi mô tả sự kiện là một truy vấn; đúng khi keyframe nằm trong ±${report.dataset.window_seconds} giây quanh khoảnh khắc được mô tả.`}>
+        <MetricTable
+          caption={`Tìm frame bằng văn bản · ${report.retrieval.en?.queries ?? 0} truy vấn`}
+          rows={retrievalRows}
+          rowKey={(row) => row.lang}
+          columns={[
+            { header: "Ngôn ngữ", cell: (row) => LANGUAGES[row.lang] ?? row.lang },
+            ...RETRIEVAL_COLUMNS.map((key) => ({
+              header: key === "video_recall@10" ? "Đúng video @10" : key.replace("recall", "Recall").replace("ndcg", "nDCG").replace("mrr", "MRR"),
+              numeric: true,
+              cell: (row: { metrics: RetrievalMetrics }) => fixed(row.metrics[key] ?? 0),
+            })),
+          ]}
+          note="Recall@K: tỉ lệ truy vấn có frame đúng trong K kết quả đầu. nDCG@10 thưởng cho việc xếp frame đúng lên cao. MRR: trung bình nghịch đảo thứ hạng của frame đúng đầu tiên."
+        />
+      </Section>
+
+      <Section title="TRAKE: tìm chuỗi sự kiện theo thứ tự" description="Điểm chính thức của cuộc thi: trung bình R@1, 5, 20, 50, 100 trên các đáp án.">
+        <MetricTable
+          caption={`${report.dataset.queries} truy vấn, mỗi truy vấn 3–4 sự kiện`}
+          rows={trakeRows}
+          rowKey={(row) => row.variant}
+          highlight={(row) => row.isDefault}
+          columns={[
+            { header: "Biến thể", cell: (row) => <span className={row.isDefault ? "font-semibold" : undefined}>{row.variant}</span> },
+            { header: "Điểm (EN)", numeric: true, cell: (row) => fixed(row.en.score) },
+            { header: "Điểm (VI)", numeric: true, cell: (row) => fixed(row.vi.score) },
+            { header: "Đúng video #1 (EN)", numeric: true, cell: (row) => fixed(row.en["video@1"]) },
+            { header: "Đúng frame #1 (EN)", numeric: true, cell: (row) => fixed(row.en["events@1"]) },
+            { header: "Giây/truy vấn", numeric: true, cell: (row) => fixed(row.en.seconds_per_query) },
+          ]}
+          note="Dòng tô màu là cấu hình mặc định. Giới hạn khoảng cách 60 giây cho điểm cao hơn một chút nhưng không được bật, vì bộ dữ liệu sinh các sự kiện cách nhau tối đa 40 giây nên kết quả đó dễ bị thiên lệch."
+        />
+      </Section>
+
+      {report.trake_refine && (
+        <MetricTable
+          caption={`Có nên tinh chỉnh frame từ video? · ${report.trake_refine.queries} truy vấn tiếng Anh`}
+          rows={report.trake_refine.rows}
+          rowKey={(row) => row.variant}
+          highlight={(row) => row.variant.includes("(mặc định)")}
+          columns={[
+            { header: "Cách lấy frame", cell: (row) => row.variant },
+            { header: "Điểm", numeric: true, cell: (row) => fixed(row.score) },
+            { header: "Đúng frame #1", numeric: true, cell: (row) => fixed(row["events@1"]) },
+            { header: "Giây/truy vấn", numeric: true, cell: (row) => fixed(row.seconds_per_query, 2) },
+          ]}
+          note="Tinh chỉnh giải mã đoạn video quanh mỗi sự kiện của 6 video đứng đầu rồi chấm lại từng frame bằng SigLIP2. Nó bị tắt mặc định vì quá chậm cho bản demo."
+        />
+      )}
+
+      <Section title="Vector database" description={`${report.index.type}. Recall@100: tỉ lệ kết quả của HNSW trùng với tìm kiếm chính xác.`}>
+        <MetricTable
+          caption="Độ rộng tìm kiếm (ef) của HNSW"
+          rows={report.ann.sweep}
+          rowKey={(row) => String(row.ef)}
+          highlight={(row) => row.ef === report.ann.current_ef}
+          columns={[
+            { header: "ef", cell: (row) => (row.ef === report.ann.current_ef ? `${row.ef} (đang dùng)` : row.ef === report.ann.previous_ef ? `${row.ef} (trước đây)` : row.ef) },
+            { header: "Recall@100", numeric: true, cell: (row) => fixed(row["recall@100"]) },
+            { header: "p50 (ms)", numeric: true, cell: (row) => fixed(row.p50_ms, 2) },
+            { header: "p95 (ms)", numeric: true, cell: (row) => fixed(row.p95_ms, 2) },
+          ]}
+          note={`Tìm chính xác bằng CPU trên ${report.index.embeddings_mb} MB vector mất p50 ${report.ann.brute_force_cpu_latency.p50_ms} ms; HNSW cần thiết khi dữ liệu lớn hơn nhiều.`}
+        />
+      </Section>
+
+      <Section title="Tốc độ và tài nguyên">
+        <div className="grid gap-4 lg:grid-cols-2">
+          <MetricTable
+            caption="Độ trễ"
+            rows={latencyRows}
+            rowKey={(row) => row.name}
+            columns={[
+              { header: "Thao tác", cell: (row) => LATENCY_LABELS[row.name] ?? row.name },
+              { header: "p50 (ms)", numeric: true, cell: (row: { value: Latency }) => fixed(row.value.p50_ms, 1) },
+              { header: "p95 (ms)", numeric: true, cell: (row: { value: Latency }) => fixed(row.value.p95_ms, 1) },
+            ]}
+          />
+          <MetricTable
+            caption="Bộ nhớ và thông lượng"
+            rows={[
+              ...Object.entries(report.memory).map(([name, value]) => ({ name: MEMORY_LABELS[name] ?? name, value: `${fixed(value, 2)} GB` })),
+              { name: `Encode ảnh (batch ${report.throughput.batch_size}, gồm tiền xử lý)`, value: `${report.throughput.image_embedding_per_second} ảnh/giây` },
+              {
+                name: "Giải mã frame chính xác (PyAV)",
+                value: `${report.decoding.pyav_ms_per_frame} ms/frame`,
+              },
+            ]}
+            rowKey={(row) => row.name}
+            columns={[
+              { header: "Chỉ số", cell: (row) => row.name },
+              { header: "Giá trị", numeric: true, cell: (row) => row.value },
+            ]}
+          />
+        </div>
+      </Section>
+
+      <Card className="flex flex-wrap items-start gap-x-8 gap-y-3 p-4 text-sm">
+        <Cpu className="size-5 text-fg-muted" aria-hidden="true" />
+        <dl className="grid flex-1 gap-x-8 gap-y-2 sm:grid-cols-2">
+          {[
+            ["Model", `${report.model.name} · ${report.model.parameters_m}M tham số · ${report.model.dtype} · ${report.model.embedding_dim} chiều`],
+            ["GPU", `${report.hardware.gpu ?? "không có"}${report.hardware.gpu_memory_gb ? ` · ${report.hardware.gpu_memory_gb} GB` : ""}`],
+            ["CPU", report.hardware.cpu],
+            ["Phần mềm", `Python ${report.hardware.python} · torch ${report.hardware.torch}`],
+          ].map(([term, value]) => (
+            <div key={term}>
+              <dt className="text-xs text-fg-muted">{term}</dt>
+              <dd className="[overflow-wrap:anywhere]">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="w-full text-xs text-fg-muted">{report.dataset.description}</p>
+      </Card>
+    </div>
+  );
+}

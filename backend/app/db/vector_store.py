@@ -10,6 +10,9 @@ from backend.app.core.config import settings
 
 FIELDS = ["frame_id", "video_id", "frame_idx", "fps"]
 MAX_FRAMES_PER_VIDEO = 16384
+# HNSW search breadth. On the demo index ef=200 found 91.6% of the exact top-100,
+# ef=800 finds 98.5% for +0.6 ms (see scripts/run_benchmark.py).
+SEARCH_EF = 800
 TEXT_FIELDS = ("ocr_text", "asr_text")
 MAX_TEXT_BYTES = 8192
 
@@ -79,13 +82,13 @@ class VectorStore:
         rows = self._ready().query(self.collection, filter="", output_fields=["count(*)"])
         return rows[0]["count(*)"]
 
-    def search(self, vectors, limit: int) -> list[list[dict]]:
+    def search(self, vectors, limit: int, ef: int = SEARCH_EF) -> list[list[dict]]:
         """Nearest keyframes for each query vector, each row carrying a cosine `score`."""
         results = self._ready().search(
             self.collection,
             data=[vector.tolist() for vector in vectors],
             anns_field="embedding",
-            search_params={"metric_type": "COSINE", "params": {"ef": max(128, limit * 2)}},
+            search_params={"metric_type": "COSINE", "params": {"ef": max(ef, limit)}},
             limit=limit,
             output_fields=FIELDS,
         )
