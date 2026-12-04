@@ -40,6 +40,21 @@ cd frontend && npm install && npm run dev
 Which video groups get indexed is set by `VIDEO_GROUPS` (default `L21,L22,L24`).
 See `backend/.env.example` for the other settings.
 
+## Run with Docker
+
+Needs the NVIDIA Container Toolkit. The index (step 2 above) is built on the host;
+the containers only serve it. Model weights and data are mounted, not copied into images.
+
+```bash
+cp .env.example .env              # set DATA_DIR and HF_CACHE
+./vectordb/launch.sh start        # Milvus, creates the "milvus" network
+docker compose up -d --build      # backend (GPU) + frontend
+```
+
+The UI is on `http://localhost:3000` and is the only service meant to be public:
+point a tunnel at it, for example `cloudflared tunnel --url http://localhost:3000`.
+The API stays bound to `127.0.0.1:8000`. The backend container is capped at 8 GB RAM.
+
 ## OCR / ASR filters (optional)
 
 Put one `data_aic/text/<video_id>.jsonl` per video, one line per keyframe, then re-run

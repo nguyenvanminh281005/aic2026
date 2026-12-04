@@ -1,15 +1,16 @@
-# Install torch and torchvision first, matching your CUDA version, e.g.
-#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-fastapi
-uvicorn[standard]
-pydantic-settings
-python-multipart
-pymilvus>=2.5
-transformers>=5,<6
-sentencepiece
-protobuf
-numpy
-Pillow
-av
-loguru
-tqdm
+# torch and torchvision are installed separately to match the CUDA version, e.g.
+#   pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+# (cu128 is the first build with RTX 50xx / sm_120 support.)
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pydantic-settings>=2.6,<3
+python-multipart>=0.0.18
+pymilvus>=2.5,<4
+transformers==5.15.1
+sentencepiece>=0.2
+protobuf>=5
+numpy>=2,<3
+Pillow>=11
+av>=14
+loguru>=0.7
+tqdm>=4.66

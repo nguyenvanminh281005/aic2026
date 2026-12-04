@@ -1,0 +1,10 @@
+node_modules
+.next
+out
+.git
+Dockerfile
+.dockerignore
+*.md
+*.tsbuildinfo
+# Local settings; the build uses BACKEND_INTERNAL_URL instead.
+.env*
