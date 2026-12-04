@@ -1,20 +1,52 @@
 from pathlib import Path
-from pydantic_settings import BaseSettings
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = BACKEND_DIR.parent
+
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Video Retrieval"
+    """Runtime configuration. Every field can be overridden by an environment variable."""
+
+    model_config = SettingsConfigDict(env_file=BACKEND_DIR / ".env", extra="ignore")
+
     MILVUS_HOST: str = "localhost"
     MILVUS_PORT: int = 19530
-    
-    # Data Directories (Absolute paths relative to PROJECT_ROOT)
-    DATA_DIR: str = str(PROJECT_ROOT / "data_aic")
-    VIDEO_DIR: str = str(PROJECT_ROOT / "data_aic")
-    FRAME_DIR: str = str(PROJECT_ROOT / "data_aic" / "keyframes")
+    COLLECTION: str = "aic2026_siglip2"
 
-    class Config:
-        env_file = ".env"
+    DATA_DIR: Path = PROJECT_ROOT / "data_aic"
+    # Only these video groups are indexed (comma separated).
+    VIDEO_GROUPS: str = "L21,L22,L24"
+
+    SIGLIP_MODEL: str = "google/siglip2-so400m-patch14-384"
+    EMBEDDING_DIM: int = 1152
+    EMBEDDING_BATCH_SIZE: int = 32
+
+    # Origins allowed to call the API directly from a browser (comma separated).
+    # Not needed when the frontend proxies /api, which is the default setup.
+    CORS_ORIGINS: str = "http://localhost:3000"
+    MAX_UPLOAD_MB: int = 10
+
+    @property
+    def keyframe_dir(self) -> Path:
+        return self.DATA_DIR / "keyframes"
+
+    @property
+    def embedding_dir(self) -> Path:
+        return self.DATA_DIR / "embeddings" / "siglip2"
+
+    @property
+    def video_groups(self) -> list[str]:
+        return split_csv(self.VIDEO_GROUPS)
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return split_csv(self.CORS_ORIGINS)
+
+
+def split_csv(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
 
 settings = Settings()
-

@@ -1,54 +1,54 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from loguru import logger
-from backend.app.api.v1.endpoints import search, ingest, media, trake
+from pymilvus.exceptions import MilvusException
+
+from backend.app.api import media, search, trake
 from backend.app.core.config import settings
-from backend.app.services.ai.siglip import siglip_service
-from backend.app.services.ai.qwen_embedding import qwen_embedding_service
-from backend.app.db.milvus_ops import milvus_service
+from backend.app.core.library import library
+from backend.app.db.vector_store import vector_store
+from backend.app.services.embedding import embedder
+
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Preload only the embedding models used by retrieval endpoints.
-    siglip_service.load_model()
-    qwen_embedding_service.load_model()
-    
-    # Connect to DB
+async def lifespan(_app: FastAPI):
+    embedder.load()
     try:
-        milvus_service.connect()
-        milvus_service.create_collection() # Ensure collection exists
-    except Exception as e:
-        logger.error(f"Milvus initialization failed: {e}")
-        
+        logger.info(f"{vector_store.count()} keyframes indexed, {len(library.videos)} videos on disk")
+    except Exception as exc:
+        logger.error(f"Vector store is not ready: {exc}")
     yield
-    # Clean up if necessary
-    pass
 
-app = FastAPI(
-    title="Video Retrieval API",
-    version="1.0.0",
-    lifespan=lifespan
-)
+
+app = FastAPI(title="Video Retrieval API", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "HEAD", "POST"],
     allow_headers=["*"],
-    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "Content-Type", "ETag"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
 )
 
-@app.get("/")
-async def root():
-    return {"message": "Welcome to Video Retrieval API"}
 
-app.include_router(search.router, tags=["search"])
-app.include_router(trake.router, prefix="/api/v1/trake", tags=["trake"])
-app.include_router(ingest.router, prefix="/api/v1/ingest", tags=["ingest"])
-app.include_router(media.router, tags=["media"])
+@app.exception_handler(MilvusException)
+async def milvus_unavailable(_request: Request, exc: MilvusException):
+    logger.error(f"Milvus error: {exc}")
+    return JSONResponse({"detail": "Vector database is unavailable"}, status_code=503)
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "keyframes": vector_store.count(),
+        "model": settings.SIGLIP_MODEL,
+        "text_filters": {name: vector_store.has_text(f"{name}_text") for name in ("ocr", "asr")},
+    }
+
+
+for module in (search, media, trake):
+    app.include_router(module.router, prefix="/api")

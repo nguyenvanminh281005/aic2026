@@ -1,37 +1,38 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import "./globals.css";
+import { Fira_Code, Fira_Sans } from "next/font/google";
 import Header from "@/components/layout/Header";
+import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const firaSans = Fira_Sans({
+  variable: "--font-fira-sans",
+  weight: ["400", "500", "600", "700"],
+  subsets: ["latin", "vietnamese"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const firaCode = Fira_Code({
+  variable: "--font-fira-code",
   subsets: ["latin"],
 });
 
 export const metadata: Metadata = {
-  title: "goldenball",
-  description: "Search and retrieve video content using text, images, and advanced filters",
+  title: "goldenball · Video Retrieval",
+  description: "Tìm kiếm khoảnh khắc trong video bằng văn bản, hình ảnh và chuỗi sự kiện",
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className="h-full">
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased h-full flex flex-col`}
-      >
+    <html lang="vi" className={`${firaSans.variable} ${firaCode.variable}`}>
+      <body className="flex h-dvh flex-col antialiased">
+        <a
+          href="#main"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-on-primary"
+        >
+          Bỏ qua đến nội dung
+        </a>
         <Header />
-        <div className="flex-1 overflow-hidden">
+        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto">
           {children}
-        </div>
+        </main>
       </body>
     </html>
   );

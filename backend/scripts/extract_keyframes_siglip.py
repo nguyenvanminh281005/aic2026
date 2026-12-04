@@ -63,7 +63,8 @@ _REPO_ROOT = Path(__file__).parent.parent
 sys.path.append(str(_REPO_ROOT.parent))
 
 from backend.app.core.config import settings
-from backend.app.services.ai.siglip import siglip_service
+from backend.app.core.video import probe, read_frames
+from backend.app.services.embedding import embedder
 
 
 # ---------------------------------------------------------------------------
@@ -105,41 +106,22 @@ def get_skip_duration(video_name: str) -> float:
     return 0.0
 
 
-def open_video_reader(video_path: str):
-    import decord
-    return decord.VideoReader(video_path)
+def open_video_reader(video_path: str) -> Path:
+    # PyAV instead of decord: decord leaks host memory on every CUDA forward pass in the same process.
+    return Path(video_path)
 
 
-def get_video_info(video_reader):
-    """Return (total_frames: int, fps: float) from an open reader."""
-    return len(video_reader), float(video_reader.get_avg_fps())
+def get_video_info(video_reader: Path):
+    """Return (total_frames: int, fps: float)."""
+    info = probe(video_reader)
+    return info.frame_count, info.fps
 
 
-def read_frames_batch(video_reader, frame_indices: list[int]):
-    """Decode candidate frames with one VideoReader batch request."""
-    valid_indices = sorted(
-        set(index for index in frame_indices if 0 <= index < len(video_reader))
-    )
-    if not valid_indices:
-        return [], []
-
-    try:
-        frames_rgb = video_reader.get_batch(valid_indices).asnumpy()
-        return valid_indices, [Image.fromarray(frame) for frame in frames_rgb]
-    except Exception as exc:
-        logger.warning(
-            f"Batch frame decode failed ({exc!r}); retrying frames individually"
-        )
-
-    decoded_indices = []
-    images = []
-    for frame_index in valid_indices:
-        try:
-            images.append(Image.fromarray(video_reader[frame_index].asnumpy()))
-            decoded_indices.append(frame_index)
-        except Exception as exc:
-            logger.warning(f"Could not decode frame {frame_index}: {exc}")
-    return decoded_indices, images
+def read_frames_batch(video_reader: Path, frame_indices: list[int]):
+    """Decode candidate frames; returns (decoded indices, PIL images)."""
+    frames = read_frames(video_reader, frame_indices)
+    indices = sorted(frames)
+    return indices, [Image.fromarray(frames[index]) for index in indices]
 
 
 # ---------------------------------------------------------------------------
@@ -186,21 +168,29 @@ def detect_shots_histogram(video_path: str, threshold: float = 0.35, skip_frames
 
     Returns list of (start_frame, end_frame) tuples and fps.
     """
-    import decord
-    vr = decord.VideoReader(video_path)
-    fps = vr.get_avg_fps()
-    total_frames = len(vr)
+    info = probe(Path(video_path))
+    fps, total_frames = info.fps, info.frame_count
 
     shots = []
     shot_start = skip_frames
     prev_hist = None
-    
-    end_frame = total_frames
-    if skip_frames >= end_frame:
+
+    if skip_frames >= total_frames:
         return shots, fps
-        
-    frames_rgb = vr.get_batch(range(skip_frames, end_frame)).asnumpy()
-    
+
+    # Stream frames one by one; decoding the whole video at once needs ~100 GB for an hour of 720p.
+    def stream_frames():
+        import av
+
+        with av.open(video_path) as container:
+            stream = container.streams.video[0]
+            stream.thread_type = "AUTO"
+            for index, frame in enumerate(container.decode(stream)):
+                if index >= skip_frames:
+                    yield frame.to_ndarray(format="rgb24")
+
+    frames_rgb = stream_frames()
+
     for i, frame in enumerate(frames_rgb):
         frame_idx = skip_frames + i
         bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
@@ -291,8 +281,8 @@ def extract_dynamic_keyframes_for_shot(
     if len(pil_images) == 1:
         return [(valid_idxs[0], pil_images[0])]
 
-    service = embedding_service or siglip_service
-    embeddings = service.get_image_embeddings_batch(pil_images)  # (N, dim)
+    service = embedding_service or embedder
+    embeddings = service.encode_images(pil_images)  # (N, dim)
 
     selected_keyframes = []
     
@@ -548,11 +538,11 @@ def process_directory(directory_path, output_dir, **kw):
         extract_keyframes_from_video(vp, output_dir, **kw)
 
 
-def process_specific_folder(folder_name, output_dir, root_dir=settings.VIDEO_DIR, **kw):
+def process_specific_folder(folder_name, output_dir, root_dir=str(settings.DATA_DIR), **kw):
     process_directory(os.path.join(root_dir, folder_name), output_dir, **kw)
 
 
-def process_root(output_dir, root_dir=settings.VIDEO_DIR, **kw):
+def process_root(output_dir, root_dir=str(settings.DATA_DIR), **kw):
     process_directory(root_dir, output_dir, **kw)
 
 
@@ -589,8 +579,8 @@ Phase 2 — diversity_threshold guide:
     group.add_argument("--all",        action="store_true",
                        help="Process the entire configured VIDEO_DIR.")
 
-    parser.add_argument("--output_dir", type=str, default=settings.FRAME_DIR,
-                        help=f"Output directory (default: {settings.FRAME_DIR}).")
+    parser.add_argument("--output_dir", type=str, default=str(settings.keyframe_dir),
+                        help=f"Output directory (default: {settings.keyframe_dir}).")
 
     # Phase 1
     parser.add_argument("--scene_threshold", type=float, default=27.0,
@@ -608,7 +598,7 @@ Phase 2 — diversity_threshold guide:
     args = parser.parse_args()
 
     # Load SigLIP2 once
-    siglip_service.load_model()
+    embedder.load()
 
     kw = _common_kwargs(args)
 

@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Sequence
 
 import numpy as np
 from loguru import logger
 from PIL import Image
 
-from backend.app.core.path_utils import resolve_video_path
-from backend.app.db.milvus_ops import milvus_service
-from backend.app.services.ai.qwen_embedding import qwen_embedding_service
-from backend.app.services.ai.siglip import siglip_service
+from backend.app.core.library import library as default_library
+from backend.app.core.library import make_frame_id
+from backend.app.core.video import probe, read_frames
+from backend.app.db.vector_store import vector_store
+from backend.app.services.embedding import embedder as default_embedder
 from backend.app.services.trake.core import (
     EventCandidates,
     RankedVideoCandidates,
@@ -29,12 +29,9 @@ from backend.app.services.trake.core import (
 @dataclass(frozen=True)
 class VideoTimeline:
     video_id: str
-    video_source: str
     frame_ids: np.ndarray
-    positions: np.ndarray
+    positions: np.ndarray  # seconds
     embeddings: np.ndarray
-    start_times: np.ndarray
-    end_times: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -42,34 +39,7 @@ class RefinedVideo:
     alignment: VideoAlignment
     candidates: tuple[EventCandidates, ...]
     fps: float | None
-    video_path: str | None
     warning: str | None = None
-
-
-def normalize_milvus_hit(hit: object) -> dict:
-    """Convert Milvus hit variants to one flat dictionary."""
-    if isinstance(hit, dict):
-        data = dict(hit)
-    else:
-        try:
-            data = dict(hit)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            data = {
-                key: getattr(hit, key)
-                for key in ("id", "distance", "entity")
-                if hasattr(hit, key)
-            }
-
-    entity = data.pop("entity", None)
-    if isinstance(entity, dict):
-        merged = dict(entity)
-        merged.update(data)
-        return merged
-    return data
-
-
-def _video_id(video_source: str) -> str:
-    return Path(video_source).stem
 
 
 def _l2_normalize(values: np.ndarray) -> np.ndarray:
@@ -78,176 +48,86 @@ def _l2_normalize(values: np.ndarray) -> np.ndarray:
     return values / np.clip(norms, 1e-12, None)
 
 
+def _timeline_fps(timeline: VideoTimeline) -> float | None:
+    seconds = timeline.positions[-1]
+    return float(timeline.frame_ids[-1] / seconds) if seconds > 0 else None
+
+
 class TrakeService:
     """Coordinates candidate retrieval, DANTE alignment, and frame refinement."""
 
-    def __init__(
-        self,
-        milvus=milvus_service,
-        qwen=qwen_embedding_service,
-        siglip=siglip_service,
-        video_resolver: Callable[[str], str | None] = resolve_video_path,
-    ) -> None:
-        self.milvus = milvus
-        self.qwen = qwen
-        self.siglip = siglip
-        self.video_resolver = video_resolver
+    def __init__(self, store=vector_store, embedder=default_embedder, library=default_library) -> None:
+        self.store = store
+        self.embedder = embedder
+        self.library = library
         self._search_lock = threading.Lock()
-
-    def _ensure_services(self) -> None:
-        if not self.qwen.is_loaded:
-            self.qwen.load_model()
-        if self.milvus.client is None:
-            self.milvus.connect()
-        self.milvus.client.load_collection(self.milvus.collection_name)
 
     def _initial_candidates(
         self,
         events: Sequence[str],
         frames_per_event: int,
         candidate_videos: int,
-    ) -> tuple[np.ndarray, list[str]]:
-        query_embeddings = _l2_normalize(
-            self.qwen.get_text_embeddings_batch(list(events))
-        )
-        raw_results = self.milvus.client.search(
-            collection_name=self.milvus.collection_name,
-            data=query_embeddings.tolist(),
-            anns_field="qwen_embedding",
-            search_params={
-                "metric_type": "COSINE",
-                "params": {"ef": max(256, frames_per_event)},
-            },
-            limit=frames_per_event,
-            output_fields=["video_source", "shot_id"],
+    ) -> tuple[np.ndarray, list[str], np.ndarray]:
+        query_embeddings = _l2_normalize(self.embedder.encode_texts(list(events)))
+        raw_results = self.store.search(query_embeddings, frames_per_event)
+        # Mean and spread of each event's best scores, to put events on one scale.
+        stats = np.asarray(
+            [[np.mean([h["score"] for h in hits]), np.std([h["score"] for h in hits]) + 1e-6] for hits in raw_results]
         )
 
-        source_scores: dict[str, list[float | None]] = {}
-        for event_index, event_hits in enumerate(raw_results or []):
-            for raw_hit in event_hits:
-                hit = normalize_milvus_hit(raw_hit)
-                source = str(hit.get("video_source", "")).strip()
-                if not source:
-                    continue
-                scores = source_scores.setdefault(source, [None] * len(events))
-                score = float(hit.get("distance", -1.0))
+        video_scores: dict[str, list[float | None]] = {}
+        for event_index, hits in enumerate(raw_results):
+            for hit in hits:
+                scores = video_scores.setdefault(hit["video_id"], [None] * len(events))
+                score = float(hit["score"])
                 if scores[event_index] is None or score > scores[event_index]:
                     scores[event_index] = score
 
         def rank_key(item: tuple[str, list[float | None]]) -> tuple[int, float, str]:
-            source, scores = item
+            video_id, scores = item
             present = [score for score in scores if score is not None]
-            coverage = len(present)
-            mean_score = float(np.mean(present)) if present else -1.0
-            return (-coverage, -mean_score, source)
+            return (-len(present), -float(np.mean(present)), video_id)
 
-        ranked_sources = [
-            source
-            for source, _scores in sorted(source_scores.items(), key=rank_key)
-        ]
-        return query_embeddings, ranked_sources[:candidate_videos]
+        ranked = [video_id for video_id, _ in sorted(video_scores.items(), key=rank_key)]
+        return query_embeddings, ranked[:candidate_videos], stats
 
-    def _load_timeline(self, video_source: str) -> VideoTimeline | None:
-        escaped_source = video_source.replace("\\", "\\\\").replace('"', '\\"')
-        rows = self.milvus.client.query(
-            collection_name=self.milvus.collection_name,
-            filter=f'video_source == "{escaped_source}"',
-            limit=4096,
-            output_fields=[
-                "video_source",
-                "shot_id",
-                "qwen_embedding",
-            ],
-        )
+    def _load_timeline(self, video_id: str) -> VideoTimeline | None:
+        rows = self.store.video_frames(video_id, with_embedding=True)
         if not rows:
             return None
-
-        valid: dict[int, dict] = {}
-        for raw_row in rows:
-            row = normalize_milvus_hit(raw_row)
-            try:
-                # Parse frame_idx from shot_id: e.g. "L28_V012_frame_022114" -> 22114
-                shot_id = str(row.get("shot_id", ""))
-                if "_frame_" in shot_id:
-                    frame_id = int(shot_id.split("_frame_")[-1])
-                else:
-                    continue
-                embedding = np.asarray(row["qwen_embedding"], dtype=np.float32)
-            except (KeyError, TypeError, ValueError):
-                continue
-            if embedding.shape != (self.milvus.qwen_dim,):
-                continue
-            valid[frame_id] = row
-
-        if not valid:
-            return None
-
-        ordered = [valid[frame_id] for frame_id in sorted(valid)]
-        frame_ids = np.asarray([
-            int(str(row.get("shot_id", "")).split("_frame_")[-1])
-            for row in ordered
-        ], dtype=np.int64)
-
-        # Read actual FPS from video file metadata so positions are accurate.
-        fps = 25.0  # safe fallback
-        video_path = self._resolve_video(
-            VideoTimeline(
-                video_id=_video_id(video_source),
-                video_source=video_source,
-                frame_ids=frame_ids,
-                positions=frame_ids.astype(np.float64),
-                embeddings=np.empty((0,)),
-                start_times=frame_ids.astype(np.float64),
-                end_times=frame_ids.astype(np.float64),
-            )
-        )
-        if video_path:
-            try:
-                import decord
-                vr = decord.VideoReader(video_path, ctx=decord.cpu(0), num_threads=1)
-                fps = float(vr.get_avg_fps())
-                logger.debug(f"FPS for {video_source}: {fps}")
-            except Exception as exc:
-                logger.warning(f"Could not read FPS for {video_source}, using 25.0: {exc}")
-        else:
-            logger.warning(f"Video file not found for {video_source}, using 25.0 FPS")
-
-        positions = frame_ids.astype(np.float64) / fps
-
-        embeddings = _l2_normalize(
-            np.stack(
-                [np.asarray(row["qwen_embedding"], dtype=np.float32) for row in ordered]
-            )
-        )
+        frame_ids = np.asarray([row["frame_idx"] for row in rows], dtype=np.int64)
+        fps = np.asarray([row["fps"] for row in rows], dtype=np.float64)
         return VideoTimeline(
-            video_id=_video_id(video_source),
-            video_source=video_source,
+            video_id=video_id,
             frame_ids=frame_ids,
-            positions=positions,
-            embeddings=embeddings,
-            start_times=positions,
-            end_times=positions,
+            positions=frame_ids / fps,
+            embeddings=_l2_normalize(np.stack([row["embedding"] for row in rows])),
         )
 
     def _rank_videos(
         self,
         query_embeddings: np.ndarray,
-        video_sources: Sequence[str],
+        video_ids: Sequence[str],
         lambda_per_second: float,
         top_videos: int,
+        event_stats: np.ndarray | None = None,
+        max_gap_seconds: float | None = None,
     ) -> tuple[list[VideoAlignment], dict[str, VideoTimeline]]:
         alignments: list[VideoAlignment] = []
         timelines: dict[str, VideoTimeline] = {}
 
-        for source in video_sources:
-            timeline = self._load_timeline(source)
+        for video_id in video_ids:
+            timeline = self._load_timeline(video_id)
             if timeline is None or len(timeline.frame_ids) < len(query_embeddings):
                 continue
             similarities = query_embeddings @ timeline.embeddings.T
+            if event_stats is not None:
+                similarities = (similarities - event_stats[:, :1]) / event_stats[:, 1:]
             score, path = dante_align(
                 similarities,
                 positions=timeline.positions,
                 lam=lambda_per_second,
+                max_gap=max_gap_seconds,
             )
             if not np.isfinite(score):
                 continue
@@ -279,60 +159,22 @@ class TrakeService:
         }
         return selected, timelines
 
-    def _resolve_video(self, timeline: VideoTimeline) -> str | None:
-        for candidate in (
-            timeline.video_source,
-            f"{timeline.video_id}.mp4",
-            timeline.video_id,
-        ):
-            if os.path.isfile(candidate):
-                return os.path.abspath(candidate)
-            resolved = self.video_resolver(candidate)
-            if resolved and os.path.isfile(resolved):
-                return resolved
-        return None
-
     def _embed_video_frames(
         self,
-        video_reader,
+        video_path: Path,
         frame_ids: Sequence[int],
-        decode_batch_size: int = 24,
+        batch_size: int = 64,
     ) -> dict[int, np.ndarray]:
-        """Decode and embed exact frames, reducing a batch after CUDA OOM."""
+        """Decode and embed exact frames, a batch at a time to bound memory."""
         output: dict[int, np.ndarray] = {}
-
-        def process(batch_ids: list[int]) -> None:
-            if not batch_ids:
-                return
-            try:
-                arrays = video_reader.get_batch(batch_ids).asnumpy()
-                images = [Image.fromarray(array).convert("RGB") for array in arrays]
-                embeddings = self.siglip.get_image_embeddings_batch(images)
-                output.update(
-                    (frame_id, embedding)
-                    for frame_id, embedding in zip(batch_ids, embeddings)
-                )
-            except RuntimeError as exc:
-                is_oom = "out of memory" in str(exc).lower()
-                if not is_oom or len(batch_ids) == 1:
-                    raise
-                logger.warning(
-                    f"TRAKE frame embedding OOM at batch {len(batch_ids)}; retrying halves"
-                )
-                try:
-                    import torch
-
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-                except ImportError:
-                    pass
-                middle = len(batch_ids) // 2
-                process(batch_ids[:middle])
-                process(batch_ids[middle:])
-
         unique_ids = sorted(set(int(frame_id) for frame_id in frame_ids))
-        for start in range(0, len(unique_ids), decode_batch_size):
-            process(unique_ids[start : start + decode_batch_size])
+        for start in range(0, len(unique_ids), batch_size):
+            frames = read_frames(video_path, unique_ids[start : start + batch_size])
+            ids = sorted(frames)
+            if not ids:
+                continue
+            embeddings = self.embedder.encode_images([Image.fromarray(frames[i]) for i in ids])
+            output.update(zip(ids, embeddings))
         return output
 
     @staticmethod
@@ -378,25 +220,19 @@ class TrakeService:
         candidates_per_event: int,
         min_candidate_gap: int,
     ) -> RefinedVideo:
-        video_path = self._resolve_video(timeline)
-        if not video_path:
-            fallback = tuple(
-                EventCandidates((frame_id,), (score,))
-                for frame_id, score in zip(alignment.frame_ids, alignment.event_scores)
-            )
+        video_path = self.library.video_path(timeline.video_id)
+        if video_path is None:
+            coarse = self._coarse_video(alignment)
             return RefinedVideo(
                 alignment=alignment,
-                candidates=fallback,
+                candidates=coarse.candidates,
                 fps=None,
-                video_path=None,
-                warning=f"Video file not found for {timeline.video_source}; using keyframes only",
+                warning=f"Video file not found for {timeline.video_id}; using keyframes only",
             )
 
-        import decord
-
-        reader = decord.VideoReader(video_path, ctx=decord.cpu(0), num_threads=4)
-        frame_count = len(reader)
-        fps = float(reader.get_avg_fps())
+        info = probe(video_path)
+        frame_count = info.frame_count
+        fps = info.fps
         radius = max(1, int(round(window_seconds * fps)))
         windows: list[tuple[int, int]] = []
         first_pass_ids: set[int] = set()
@@ -407,12 +243,8 @@ class TrakeService:
             first_pass_ids.update(range(start, end + 1, coarse_stride))
             first_pass_ids.add(int(coarse_frame))
 
-        if not self.siglip.is_loaded:
-            self.siglip.load_model()
-        text_embeddings = _l2_normalize(
-            self.siglip.get_text_embeddings_batch(list(events))
-        )
-        frame_embeddings = self._embed_video_frames(reader, sorted(first_pass_ids))
+        text_embeddings = _l2_normalize(self.embedder.encode_texts(list(events)))
+        frame_embeddings = self._embed_video_frames(video_path, sorted(first_pass_ids))
 
         event_peaks: list[list[int]] = []
         peak_gap = max(min_candidate_gap, refine_radius_frames * 2 + 1)
@@ -445,7 +277,7 @@ class TrakeService:
             second_pass_ids.update(event_ids)
 
         missing = sorted(second_pass_ids - set(frame_embeddings))
-        frame_embeddings.update(self._embed_video_frames(reader, missing))
+        frame_embeddings.update(self._embed_video_frames(video_path, missing))
 
         candidates: list[EventCandidates] = []
         for event_index, event_ids in enumerate(second_pass_by_event):
@@ -480,8 +312,29 @@ class TrakeService:
             alignment=alignment,
             candidates=tuple(candidates),
             fps=fps,
-            video_path=video_path,
         )
+
+    @staticmethod
+    def _keyframe_candidates(
+        query_embeddings: np.ndarray,
+        alignment: VideoAlignment,
+        timeline: VideoTimeline,
+        window_seconds: float,
+        keep: int,
+    ) -> RefinedVideo:
+        """Alternative keyframes per event, within a window around the aligned one."""
+        candidates = []
+        for event_index, center in enumerate(alignment.positions):
+            near = np.flatnonzero(np.abs(timeline.positions - center) <= window_seconds)
+            scores = timeline.embeddings[near] @ query_embeddings[event_index]
+            order = np.argsort(-scores)[:keep]
+            candidates.append(
+                EventCandidates(
+                    tuple(int(f) for f in timeline.frame_ids[near][order]),
+                    tuple(float(s) for s in scores[order]),
+                )
+            )
+        return RefinedVideo(alignment=alignment, candidates=tuple(candidates), fps=None)
 
     @staticmethod
     def _coarse_video(alignment: VideoAlignment) -> RefinedVideo:
@@ -492,24 +345,25 @@ class TrakeService:
                 for frame_id, score in zip(alignment.frame_ids, alignment.event_scores)
             ),
             fps=None,
-            video_path=None,
         )
 
-    @staticmethod
     def _frame_payload(
+        self,
         video_id: str,
         frame_id: int,
         fps: float | None,
         fallback_timestamp: float | None = None,
     ) -> dict:
+        keyframe = make_frame_id(video_id, int(frame_id))
+        if self.library.keyframe_path(keyframe):
+            image_url = f"/api/frames/{keyframe}.jpg"
+        else:
+            image_url = f"/api/videos/{video_id}/frames/{int(frame_id)}.jpg"
         return {
             "frame_idx": int(frame_id),
-            "timestamp": (
-                float(frame_id / fps)
-                if fps
-                else fallback_timestamp
-            ),
-            "image_url": f"/video-frame/{video_id}/{int(frame_id)}",
+            "timestamp": float(frame_id / fps) if fps else fallback_timestamp,
+            "fps": fps,
+            "image_url": image_url,
         }
 
     def search(
@@ -519,8 +373,11 @@ class TrakeService:
         initial_frames_per_event: int = 300,
         candidate_videos: int = 24,
         top_videos: int = 6,
-        lambda_per_second: float = 0.001,
-        refine: bool = True,
+        lambda_per_second: float = 0.01,
+        calibrate_events: bool = True,
+        max_gap_seconds: float | None = None,
+        keyframe_alternatives: bool = True,
+        refine: bool = False,
         refine_window_seconds: float = 5.0,
         coarse_stride: int = 3,
         refine_radius_frames: int = 12,
@@ -546,20 +403,18 @@ class TrakeService:
         # The singleton model instances are shared by all endpoints. Serialize
         # this multi-stage GPU job so concurrent requests cannot interleave model calls.
         with self._search_lock:
-            self._ensure_services()
-
             stage = time.perf_counter()
-            query_embeddings, candidate_sources = self._initial_candidates(
+            query_embeddings, candidate_ids, event_stats = self._initial_candidates(
                 clean_events,
                 initial_frames_per_event,
                 candidate_videos,
             )
             timings["candidate_retrieval_seconds"] = time.perf_counter() - stage
             logger.info(
-                f"TRAKE candidate retrieval: {len(candidate_sources)} videos in "
+                f"TRAKE candidate retrieval: {len(candidate_ids)} videos in "
                 f"{timings['candidate_retrieval_seconds']:.2f}s"
             )
-            if not candidate_sources:
+            if not candidate_ids:
                 timings["total_seconds"] = time.perf_counter() - started
                 return {
                     "events": clean_events,
@@ -572,9 +427,11 @@ class TrakeService:
             stage = time.perf_counter()
             alignments, timelines = self._rank_videos(
                 query_embeddings,
-                candidate_sources,
+                candidate_ids,
                 lambda_per_second,
                 top_videos,
+                event_stats if calibrate_events else None,
+                max_gap_seconds,
             )
             timings["dante_seconds"] = time.perf_counter() - stage
             logger.info(
@@ -613,12 +470,19 @@ class TrakeService:
                             alignment=coarse.alignment,
                             candidates=coarse.candidates,
                             fps=None,
-                            video_path=None,
                             warning=(
                                 f"Refinement failed for {alignment.video_id}; "
                                 "using keyframes only"
                             ),
                         )
+                elif keyframe_alternatives:
+                    result = self._keyframe_candidates(
+                        query_embeddings,
+                        alignment,
+                        timelines[alignment.video_id],
+                        refine_window_seconds,
+                        candidates_per_event,
+                    )
                 else:
                     result = self._coarse_video(alignment)
                 if result.warning:
@@ -642,7 +506,7 @@ class TrakeService:
             )
 
         fps_by_video = {
-            result.alignment.video_id: result.fps
+            result.alignment.video_id: result.fps or _timeline_fps(timelines[result.alignment.video_id])
             for result in refined
         }
         coarse_timestamps = {
@@ -667,7 +531,7 @@ class TrakeService:
                             **self._frame_payload(
                                 alignment.video_id,
                                 frame_id,
-                                result.fps,
+                                fps_by_video[alignment.video_id],
                                 alignment.positions[event_index],
                             ),
                         }
@@ -683,6 +547,7 @@ class TrakeService:
                 "score": answer.score,
                 "video_score": answer.video_score,
                 "frame_ids": list(answer.frame_ids),
+                "csv_line": ",".join([answer.video_id, *map(str, answer.frame_ids)]),
                 "frames": [
                     {
                         "event_index": event_index,
@@ -696,9 +561,6 @@ class TrakeService:
                     }
                     for event_index, frame_id in enumerate(answer.frame_ids)
                 ],
-                "csv_line": ",".join(
-                    [answer.video_id, *(str(frame_id) for frame_id in answer.frame_ids)]
-                ),
             }
             for rank, answer in enumerate(answers, start=1)
         ]

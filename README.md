@@ -1,1 +1,56 @@
-# aic2016
+# AIC2026 · Video Retrieval
+
+Search moments in a video collection with a text prompt or an example image.
+
+- **Frontend:** Next.js (`frontend/`)
+- **Backend:** FastAPI (`backend/`)
+- **Vector database:** Milvus standalone (`vectordb/`)
+- **Embedding model:** SigLIP2 `so400m-patch14-384`
+
+## Data layout
+
+```
+data_aic/
+  Videos_L21_a/video/L21_V001.mp4
+  keyframes/L21_V001/L21_V001_frame_000420.jpg
+  embeddings/siglip2/L21_V001.npz      # created by step 2
+```
+
+## Run locally
+
+Commands run from the repository root unless noted.
+
+```bash
+# 1. Vector database
+./vectordb/launch.sh start
+
+# 2. Build the index (once)
+pip install -r backend/requirements.txt
+python backend/scripts/convert_faststart.py --dir data_aic   # faster seeking in browsers
+python -m backend.scripts.embed_keyframes
+python -m backend.scripts.index_milvus --recreate
+
+# 3. API on :8000
+uvicorn backend.app.main:app --port 8000
+
+# 4. Web UI on :3000 (proxies /api to the backend)
+cd frontend && npm install && npm run dev
+```
+
+Which video groups get indexed is set by `VIDEO_GROUPS` (default `L21,L22,L24`).
+See `backend/.env.example` for the other settings.
+
+## OCR / ASR filters (optional)
+
+Put one `data_aic/text/<video_id>.jsonl` per video, one line per keyframe, then re-run
+`index_milvus --recreate`:
+
+```json
+{"frame_idx": 420, "ocr_text": "text on screen", "asr_text": "spoken words"}
+```
+
+## Tests
+
+```bash
+python -m unittest discover -s backend/tests -t .
+```
