@@ -12,7 +12,7 @@ from backend.app.core.library import library
 from backend.app.db.vector_store import vector_store
 from backend.app.services.embedding import embedder
 from backend.app.services.pe_core import pe_embedder
-from backend.app.services.lazy_model import IdleUnloader, model_status
+from backend.app.services.lazy_model import IdleUnloader, model_details, model_status
 
 
 @asynccontextmanager
@@ -53,6 +53,7 @@ def health():
         "keyframes": vector_store.count(),
         "models": [settings.SIGLIP_MODEL, settings.PE_MODEL],
         "models_loaded": model_status(),
+        "idle": {"unload_after_minutes": settings.MODEL_IDLE_MINUTES, "models": model_details()},
         "text_filters": {name: vector_store.has_text(f"{name}_text") for name in ("ocr", "asr")},
     }
 

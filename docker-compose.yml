@@ -14,6 +14,8 @@ services:
       MILVUS_HOST: milvus
       MILVUS_PORT: 19530
       VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
+      # GPU models are freed after this many idle minutes (0 keeps them loaded).
+      MODEL_IDLE_MINUTES: ${MODEL_IDLE_MINUTES:-15}
     volumes:
       - ${DATA_DIR:-./data_aic}:/data:ro
       - ${HF_CACHE:-~/.cache/huggingface}:/hf_cache
