@@ -21,6 +21,7 @@ class LazyModel:
     def __init__(self):
         self._lock = threading.RLock()
         self._last_used = time.monotonic()
+        self.loads = 0
         _registry.append(self)
 
     @property
@@ -39,6 +40,7 @@ class LazyModel:
             if not self.loaded:
                 started = time.perf_counter()
                 self._load()
+                self.loads += 1
                 logger.info(f"{self.name} loaded in {time.perf_counter() - started:.1f}s")
             try:
                 yield
@@ -68,6 +70,15 @@ class LazyModel:
 
 def model_status() -> dict[str, bool]:
     return {model.name: model.loaded for model in _registry}
+
+
+def model_details() -> dict[str, dict]:
+    """Per model: whether it is on the GPU, seconds since its last request, and how many times it was loaded."""
+    now = time.monotonic()
+    return {
+        model.name: {"loaded": model.loaded, "idle_s": round(now - model._last_used), "loads": model.loads}
+        for model in _registry
+    }
 
 
 class IdleUnloader:
