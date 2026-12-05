@@ -22,7 +22,7 @@ export default function Header() {
           <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-on-primary">
             <Target className="size-5" aria-hidden="true" />
           </span>
-          <span className="hidden text-base font-semibold sm:inline">goldenball</span>
+          <span className="hidden text-base font-semibold sm:inline">Peakleball</span>
         </Link>
 
         <nav className="flex items-center gap-1" aria-label="Điều hướng chính">

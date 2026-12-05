@@ -15,7 +15,7 @@ const firaCode = Fira_Code({
 });
 
 export const metadata: Metadata = {
-  title: "goldenball · Video Retrieval",
+  title: "Peakleball · Video Retrieval",
   description: "Tìm kiếm khoảnh khắc trong video bằng văn bản, hình ảnh và chuỗi sự kiện",
 };
 

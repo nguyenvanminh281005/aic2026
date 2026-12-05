@@ -1,6 +1,6 @@
 PROJECT RULES & CODING CONVENTIONS
 
-Goldenball System (Visual Information Retrieval)
+Peakleball System (Visual Information Retrieval)
 
 📌 Mục tiêu dự án:
 Xây dựng hệ thống truy vấn đa phương tiện (Video/Image Retrieval) với kiến trúc Clean Code, Modular, Reusable và tối ưu hiệu suất.
