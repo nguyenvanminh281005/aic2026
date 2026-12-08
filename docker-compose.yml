@@ -16,8 +16,12 @@ services:
       VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
       # GPU models are freed after this many idle minutes (0 keeps them loaded).
       MODEL_IDLE_MINUTES: ${MODEL_IDLE_MINUTES:-15}
+      # Who requested what, one file per day (backend/app/core/request_log.py).
+      REQUEST_LOG_DIR: /logs/requests
+      REQUEST_LOG_RETENTION_DAYS: ${REQUEST_LOG_RETENTION_DAYS:-365}
     volumes:
       - ${DATA_DIR:-./data_aic}:/data:ro
+      - ${LOG_DIR:-./logs}:/logs
       - ${HF_CACHE:-~/.cache/huggingface}:/hf_cache
     deploy:
       resources:
@@ -29,6 +33,10 @@ services:
     # A runaway process is killed instead of freezing the host.
     mem_limit: 8g
     memswap_limit: 8g
+    # Docker's own copy of stdout, capped instead of growing forever.
+    logging:
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
     # Only reachable from this machine; the public entry point is the frontend.
     ports:
       - "127.0.0.1:8000:8000"

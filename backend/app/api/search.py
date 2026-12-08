@@ -1,12 +1,14 @@
 """Retrieval endpoints. They are plain functions so FastAPI runs them off the event loop."""
 
+import hashlib
 import io
 
-from fastapi import APIRouter, File, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Path, Query, Request, UploadFile
 from PIL import Image
 
 from backend.app.core.config import settings
 from backend.app.core.library import FRAME_ID_PATTERN, VIDEO_ID_PATTERN
+from backend.app.core.request_log import note
 from backend.app.db.vector_store import vector_store
 from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, TextSearch
 from backend.app.services.fusion import encoder
@@ -21,33 +23,65 @@ def _nearest(vector, top_k: int) -> list[Frame]:
     return [Frame.from_row(row) for row in vector_store.search([vector], top_k)[0]]
 
 
+def _summary(frames: list[Frame]) -> dict:
+    """What the user got back: the count and the first few frames."""
+    return {
+        "count": len(frames),
+        "top": [frame.frame_id for frame in frames[:5]],
+        "top_score": round(frames[0].score, 4) if frames and frames[0].score is not None else None,
+    }
+
+
 @router.post("/search/text")
-def search_by_text(params: TextSearch) -> list[Frame]:
+def search_by_text(params: TextSearch, request: Request) -> list[Frame]:
+    note(request, "search.text", params=params.model_dump(exclude_defaults=True) | {"top_k": params.top_k})
     rows = retrieval.search(params.query, params.ocr, params.asr, params.top_k)
-    return [Frame.from_row(row) for row in rows]
+    frames = [Frame.from_row(row) for row in rows]
+    note(request, "search.text", result=_summary(frames))
+    return frames
 
 
 @router.post("/search/image")
-def search_by_image(file: UploadFile = File(...), top_k: int = TopK) -> list[Frame]:
+def search_by_image(request: Request, file: UploadFile = File(...), top_k: int = TopK) -> list[Frame]:
     limit = settings.MAX_UPLOAD_MB * 1024 * 1024
     contents = file.file.read(limit + 1)
+    note(
+        request,
+        "search.image",
+        params={
+            "filename": file.filename,
+            "content_type": file.content_type,
+            "bytes": len(contents),
+            # Same picture uploaded twice -> same hash.
+            "sha256": hashlib.sha256(contents).hexdigest(),
+            "top_k": top_k,
+        },
+    )
     if len(contents) > limit:
         raise HTTPException(413, f"Image is larger than {settings.MAX_UPLOAD_MB} MB")
     try:
         image = Image.open(io.BytesIO(contents)).convert("RGB")
     except Exception as exc:
         raise HTTPException(400, "The uploaded file is not a readable image") from exc
-    return _nearest(encoder.image_queries([image])[0], top_k)
+    frames = _nearest(encoder.image_queries([image])[0], top_k)
+    note(request, "search.image", result=_summary(frames))
+    return frames
 
 
 @router.get("/frames/{frame_id}/similar")
-def search_similar(frame_id: str = Path(pattern=FRAME_ID_PATTERN), top_k: int = TopK) -> list[Frame]:
+def search_similar(
+    request: Request, frame_id: str = Path(pattern=FRAME_ID_PATTERN), top_k: int = TopK
+) -> list[Frame]:
+    note(request, "search.similar", params={"frame_id": frame_id, "top_k": top_k})
     vector = vector_store.embedding_of(frame_id)
     if vector is None:
         raise HTTPException(404, "Frame is not indexed")
-    return _nearest(encoder.keyframe_queries(vector)[0], top_k)
+    frames = _nearest(encoder.keyframe_queries(vector)[0], top_k)
+    note(request, "search.similar", result=_summary(frames))
+    return frames
 
 
 @router.get("/videos/{video_id}/frames")
-def video_frames(video_id: str = Path(pattern=VIDEO_ID_PATTERN)) -> list[Frame]:
+def video_frames(request: Request, video_id: str = Path(pattern=VIDEO_ID_PATTERN)) -> list[Frame]:
+    note(request, "video.open", params={"video_id": video_id})
     return [Frame.from_row(row) for row in vector_store.video_frames(video_id)]

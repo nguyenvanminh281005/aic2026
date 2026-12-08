@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000"
     MAX_UPLOAD_MB: int = 10
 
+    # Who requested what: one JSON line per request, one file per day (core/request_log.py).
+    REQUEST_LOG: bool = True
+    REQUEST_LOG_DIR: Path = PROJECT_ROOT / "logs" / "requests"
+    # Days and timestamps are in this zone.
+    REQUEST_LOG_TIMEZONE: str = "Asia/Ho_Chi_Minh"
+    # Files older than this many days are deleted (0 keeps them all).
+    REQUEST_LOG_RETENTION_DAYS: int = 365
+
     @property
     def keyframe_dir(self) -> Path:
         return self.DATA_DIR / "keyframes"
