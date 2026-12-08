@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Turn the web demo on/off and see whether the GPU models are loaded or idle.
-#   bash demo.sh start | stop | restart | rebuild | status | logs [service]
+#   bash demo.sh start | stop | restart | rebuild | status | logs [service] | requests [filters]
+#   bash demo.sh requests --help     who searched what, from where (backend/scripts/query_logs.py)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,5 +60,6 @@ case "${1:-status}" in
     rebuild)      milvus_up; compose up -d --build ;;
     status | st)  status ;;
     logs)         shift; compose logs -f --tail=100 "${@:-backend}" ;;
-    *)            sed -n 2,3p "$0"; exit 1 ;;
+    requests | req) shift; python3 "$ROOT/backend/scripts/query_logs.py" "$@" ;;
+    *)            sed -n 2,4p "$0"; exit 1 ;;
 esac

@@ -16,4 +16,6 @@ numpy>=2,<3
 Pillow>=11
 av>=14
 loguru>=0.7
+# Time zones for the request log on slim images without /usr/share/zoneinfo.
+tzdata
 tqdm>=4.66

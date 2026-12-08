@@ -23,6 +23,9 @@ class ApiTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)
+        log_patcher = patch("backend.app.core.request_log.request_log.directory", root / "logs")
+        log_patcher.start()
+        self.addCleanup(log_patcher.stop)
         # Not used as a context manager, so the model is not loaded.
         self.client = TestClient(app)
 
