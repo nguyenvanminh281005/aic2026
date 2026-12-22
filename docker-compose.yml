@@ -16,6 +16,9 @@ services:
       VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
       # GPU models are freed after this many idle minutes (0 keeps them loaded).
       MODEL_IDLE_MINUTES: ${MODEL_IDLE_MINUTES:-15}
+      # Large buffers go back to the system when a model is unloaded. Without this, every
+      # reload fragments the heap further until the process hits mem_limit.
+      MALLOC_MMAP_THRESHOLD_: "1048576"
       # Who requested what, one file per day (backend/app/core/request_log.py).
       REQUEST_LOG_DIR: /logs/requests
       REQUEST_LOG_RETENTION_DAYS: ${REQUEST_LOG_RETENTION_DAYS:-365}
