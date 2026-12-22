@@ -10,6 +10,7 @@ from backend.app.api import benchmarks, media, search, trake
 from backend.app.core.config import settings
 from backend.app.core.library import library
 from backend.app.core.request_log import RequestLogMiddleware
+from backend.app.core.traffic import TrafficLimitMiddleware
 from backend.app.db.vector_store import vector_store
 from backend.app.services.embedding import embedder
 from backend.app.services.headlines import headline_index
@@ -33,6 +34,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Video Retrieval API", version="2.0.0", lifespan=lifespan)
 
+# The last one added is outermost: log, then CORS, then limits, so refusals are logged and readable.
+app.add_middleware(TrafficLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -40,7 +43,6 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id"],
 )
-# Added last so it is outermost and also sees requests that CORS or validation reject.
 app.add_middleware(RequestLogMiddleware)
 
 

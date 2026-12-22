@@ -9,16 +9,12 @@ import { TrakeConfig } from "@/types/trake";
 export const MIN_EVENTS = 2;
 const MAX_EVENTS = 8;
 
-type NumericKey = Exclude<keyof TrakeConfig, "refine">;
-
-const NUMBER_FIELDS: { key: NumericKey; label: string; min: number; max: number; step?: number }[] = [
+const NUMBER_FIELDS: { key: keyof TrakeConfig; label: string; min: number; max: number; step?: number }[] = [
   { key: "initial_frames_per_event", label: "Frame / sự kiện", min: 20, max: 1000 },
   { key: "candidate_videos", label: "Video ứng viên", min: 1, max: 100 },
   { key: "top_videos", label: "Video xếp hạng", min: 1, max: 12 },
   { key: "lambda_per_second", label: "Lambda / giây", min: 0, max: 1, step: 0.0001 },
   { key: "refine_window_seconds", label: "Cửa sổ (giây)", min: 0.5, max: 20, step: 0.5 },
-  { key: "coarse_stride", label: "Bước frame thô", min: 1, max: 30 },
-  { key: "refine_radius_frames", label: "Bán kính tinh chỉnh", min: 1, max: 100 },
   { key: "candidates_per_event", label: "Ứng viên / sự kiện", min: 1, max: 20 },
   { key: "min_candidate_gap", label: "Khoảng cách tối thiểu", min: 1, max: 100 },
   { key: "max_answers", label: "Số đáp án", min: 1, max: 100 },
@@ -84,30 +80,16 @@ export default function TrakeForm({ events, config, isLoading, onEventsChange, o
           Tùy chỉnh thuật toán
           <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
         </summary>
-        <div className="space-y-3 border-t border-line p-3">
-          <div className="grid grid-cols-2 items-end gap-3">
-            {NUMBER_FIELDS.map(({ key, ...field }) => (
-              <Input
-                key={key}
-                type="number"
-                {...field}
-                value={config[key]}
-                onChange={(event) => onConfigChange({ [key]: Number(event.target.value) })}
-              />
-            ))}
-          </div>
-          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
-            <span>
-              Tinh chỉnh frame từ video
-              <span className="block text-xs font-normal text-fg-muted">Chính xác tới từng frame, chậm hơn nhiều (~1 phút).</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={config.refine}
-              onChange={(event) => onConfigChange({ refine: event.target.checked })}
-              className="size-5 accent-primary"
+        <div className="grid grid-cols-2 items-end gap-3 border-t border-line p-3">
+          {NUMBER_FIELDS.map(({ key, ...field }) => (
+            <Input
+              key={key}
+              type="number"
+              {...field}
+              value={config[key]}
+              onChange={(event) => onConfigChange({ [key]: Number(event.target.value) })}
             />
-          </label>
+          ))}
         </div>
       </details>
 

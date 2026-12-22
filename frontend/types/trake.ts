@@ -4,11 +4,7 @@ export interface TrakeSearchRequest {
   candidate_videos: number;
   top_videos: number;
   lambda_per_second: number;
-  refine: boolean;
   refine_window_seconds: number;
-  coarse_stride: number;
-  refine_radius_frames: number;
-  peaks_per_event: number;
   candidates_per_event: number;
   min_candidate_gap: number;
   max_answers: number;

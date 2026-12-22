@@ -45,6 +45,19 @@ class Settings(BaseSettings):
     # Not needed when the frontend proxies /api, which is the default setup.
     CORS_ORIGINS: str = "http://localhost:3000"
     MAX_UPLOAD_MB: int = 10
+    # A small file can hold a huge picture; this caps the memory needed to open one.
+    MAX_IMAGE_MEGAPIXELS: float = 50
+
+    # Decoding videos for exact TRAKE frames takes about a minute per search and scored lower
+    # than keyframes, so the API refuses it unless this is on.
+    TRAKE_REFINE: bool = False
+
+    # Limits on GPU searches (core/traffic.py). An image search counts as 2, TRAKE as 5.
+    RATE_LIMIT_PER_MINUTE: int = 60  # per client; 0 turns it off
+    MAX_REQUESTS_PER_CLIENT: int = 8  # in progress at once
+    MAX_RUNNING_REQUESTS: int = 4  # besides one TRAKE search
+    MAX_WAITING_REQUESTS: int = 24
+    MAX_WAIT_SECONDS: float = 20
 
     # Who requested what: one JSON line per request, one file per day (core/request_log.py).
     REQUEST_LOG: bool = True

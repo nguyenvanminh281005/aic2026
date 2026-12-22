@@ -1,4 +1,5 @@
 import { FrameResult, TextSearchResult } from "@/types/search";
+import { fitForUpload } from "@/lib/images";
 import { apiClient, mediaUrl } from "./client";
 
 export interface TextQuery {
@@ -26,7 +27,7 @@ export async function searchByText(query: TextQuery, asTyped = false): Promise<T
 
 export async function searchByImage(file: File): Promise<FrameResult[]> {
   const body = new FormData();
-  body.append("file", file);
+  body.append("file", await fitForUpload(file));
   const { data } = await apiClient.post<FrameResult[]>("/api/search/image", body);
   return data;
 }

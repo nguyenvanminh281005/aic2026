@@ -66,9 +66,16 @@ def search_by_image(request: Request, file: UploadFile = File(...), top_k: int =
     if len(contents) > limit:
         raise HTTPException(413, f"Image is larger than {settings.MAX_UPLOAD_MB} MB")
     try:
-        image = Image.open(io.BytesIO(contents)).convert("RGB")
+        image = Image.open(io.BytesIO(contents))  # reads the header only
+        megapixels = image.width * image.height / 1e6
+        if megapixels <= settings.MAX_IMAGE_MEGAPIXELS:
+            image = image.convert("RGB")
+    except Image.DecompressionBombError:  # Pillow refuses to open it at all
+        megapixels = float("inf")
     except Exception as exc:
         raise HTTPException(400, "The uploaded file is not a readable image") from exc
+    if megapixels > settings.MAX_IMAGE_MEGAPIXELS:
+        raise HTTPException(413, f"Image is larger than {settings.MAX_IMAGE_MEGAPIXELS:g} megapixels")
     frames = _nearest(encoder.image_queries([image])[0], top_k)
     note(request, "search.image", result=_summary(frames))
     return frames
