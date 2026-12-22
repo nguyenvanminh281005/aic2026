@@ -1,4 +1,4 @@
-import { FrameResult } from "@/types/search";
+import { FrameResult, TextSearchResult } from "@/types/search";
 import { apiClient, mediaUrl } from "./client";
 
 export interface TextQuery {
@@ -18,8 +18,9 @@ export async function getTextFilters(): Promise<TextFilters> {
   return data.text_filters;
 }
 
-export async function searchByText(query: TextQuery): Promise<FrameResult[]> {
-  const { data } = await apiClient.post<FrameResult[]>("/api/search/text", query);
+/** `asTyped` turns off restoring missing Vietnamese accents. */
+export async function searchByText(query: TextQuery, asTyped = false): Promise<TextSearchResult> {
+  const { data } = await apiClient.post<TextSearchResult>("/api/search/text", { ...query, as_typed: asTyped });
   return data;
 }
 

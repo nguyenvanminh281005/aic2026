@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.app.core.library import make_frame_id
+from backend.app.services.headlines import headline_index
 
 DEFAULT_TOP_K = 100
 MAX_TOP_K = 200
@@ -14,6 +15,9 @@ class Frame(BaseModel):
     timestamp: float
     image_url: str
     score: float | None = None
+    # News story on screen around this keyframe, and whether the prompt matched it.
+    headline: str | None = None
+    headline_match: bool = False
 
     @classmethod
     def from_row(cls, row: dict) -> "Frame":
@@ -26,6 +30,8 @@ class Frame(BaseModel):
             timestamp=round(row["frame_idx"] / row["fps"], 3),
             image_url=f"/api/frames/{frame_id}.jpg",
             score=row.get("score"),
+            headline=row.get("headline") or headline_index.title_at(row["video_id"], row["frame_idx"]),
+            headline_match=row.get("headline_match", False),
         )
 
 
@@ -34,6 +40,8 @@ class TextSearch(BaseModel):
     ocr: str = Field(default="", max_length=200)
     asr: str = Field(default="", max_length=200)
     top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)
+    # Search the prompt exactly as typed, without putting missing Vietnamese accents back.
+    as_typed: bool = False
 
     @field_validator("query", "ocr", "asr")
     @classmethod
@@ -45,6 +53,22 @@ class TextSearch(BaseModel):
         if not (self.query or self.ocr or self.asr):
             raise ValueError("provide a query, ocr or asr text")
         return self
+
+
+class PromptReading(BaseModel):
+    """How the prompt was understood, so the user can see it and correct it."""
+
+    searched: str
+    # True when missing accents were put back and `searched` differs from what was typed.
+    restored: bool = False
+    # For prompts too short to rewrite safely: what they may have meant.
+    suggestions: list[str] = []
+    translation: str | None = None
+
+
+class TextSearchResult(BaseModel):
+    frames: list[Frame]
+    reading: PromptReading
 
 
 class VideoMetadata(BaseModel):

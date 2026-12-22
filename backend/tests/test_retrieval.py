@@ -1,6 +1,7 @@
 import unittest
 
 from backend.app.db.vector_store import like_pattern
+from backend.app.services.headlines import HeadlineIndex
 from backend.app.services.retrieval import Retrieval, fuse
 
 
@@ -19,7 +20,7 @@ class FakeStore:
 
 class RetrievalTests(unittest.TestCase):
     def setUp(self):
-        self.retrieval = Retrieval(store=FakeStore(), embedder=FakeEmbedder())
+        self.retrieval = Retrieval(store=FakeStore(), embedder=FakeEmbedder(), headlines=HeadlineIndex([]))
 
     def test_prompt_only_keeps_cosine_scores(self):
         rows = self.retrieval.search("news", "", "", 10)

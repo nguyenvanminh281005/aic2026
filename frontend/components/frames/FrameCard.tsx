@@ -52,6 +52,14 @@ export default function FrameCard({ frame, badge, showScore = true, onPlay, clas
           </span>
           {showScore && frame.score !== null && <span className="font-mono text-fg-muted">{frame.score.toFixed(3)}</span>}
         </div>
+        {frame.headline && (
+          <p
+            className={cn("mt-1 line-clamp-2 px-1 text-xs", frame.headline_match ? "font-medium text-fg" : "text-fg-muted")}
+            title={frame.headline}
+          >
+            {frame.headline}
+          </p>
+        )}
         <div className="mt-1.5 flex justify-end gap-1">
           {actions.map(({ label, icon: Icon, href, newTab }) => (
             <Link

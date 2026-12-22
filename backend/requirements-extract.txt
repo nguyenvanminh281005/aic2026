@@ -1,3 +1,5 @@
-# Only needed to cut keyframes from new videos (scripts/extract_keyframes_siglip.py).
+# Only needed to prepare new videos: cutting keyframes (scripts/extract_keyframes_siglip.py)
 -r requirements.txt
 scenedetect[opencv-headless]
+# Only needed to read on-screen headlines (scripts/build_headlines.py); also needs paddlepaddle-gpu.
+paddleocr>=3.7

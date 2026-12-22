@@ -10,9 +10,11 @@ from backend.app.core.config import settings
 from backend.app.core.library import FRAME_ID_PATTERN, VIDEO_ID_PATTERN
 from backend.app.core.request_log import note
 from backend.app.db.vector_store import vector_store
-from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, TextSearch
+from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, PromptReading, TextSearch, TextSearchResult
+from backend.app.services.diacritics import prompt_reader
 from backend.app.services.fusion import encoder
 from backend.app.services.retrieval import retrieval
+from backend.app.services.translation import is_vietnamese, translator
 
 router = APIRouter(tags=["search"])
 
@@ -33,12 +35,16 @@ def _summary(frames: list[Frame]) -> dict:
 
 
 @router.post("/search/text")
-def search_by_text(params: TextSearch, request: Request) -> list[Frame]:
+def search_by_text(params: TextSearch, request: Request) -> TextSearchResult:
     note(request, "search.text", params=params.model_dump(exclude_defaults=True) | {"top_k": params.top_k})
-    rows = retrieval.search(params.query, params.ocr, params.asr, params.top_k)
+    prompt = prompt_reader.read(params.query, params.as_typed)
+    rows = retrieval.search(prompt.text, params.ocr, params.asr, params.top_k)
     frames = [Frame.from_row(row) for row in rows]
-    note(request, "search.text", result=_summary(frames))
-    return frames
+    reading = PromptReading(searched=prompt.text, restored=prompt.restored, suggestions=list(prompt.suggestions))
+    if translator and is_vietnamese(prompt.text):
+        reading.translation = translator.translate([prompt.text])[0]  # cached by the search above
+    note(request, "search.text", result=_summary(frames) | reading.model_dump(exclude_defaults=True, exclude={"searched"}))
+    return TextSearchResult(frames=frames, reading=reading)
 
 
 @router.post("/search/image")

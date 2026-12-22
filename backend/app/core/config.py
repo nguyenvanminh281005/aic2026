@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     TRANSLATION_MODEL: str = "VietAI/envit5-translation"
     TRANSLATION_WEIGHT: float = 0.7
 
+    # Vietnamese typed without accents gets them back before translation (services/diacritics.py).
+    RESTORE_DIACRITICS: bool = True
+    DIACRITIC_MODEL: str = "nrl-ai/vn-diacritic-vit5-base"
+
     # GPU models are unloaded after this many minutes without requests (0 keeps them loaded).
     MODEL_IDLE_MINUTES: float = 15
 
@@ -65,6 +69,10 @@ class Settings(BaseSettings):
     @property
     def fusion_stats_path(self) -> Path:
         return self.DATA_DIR / "embeddings" / "fusion_stats.npz"
+
+    @property
+    def headlines_path(self) -> Path:
+        return self.DATA_DIR / "text" / "headlines.json"
 
     @property
     def fused_dim(self) -> int:
