@@ -6,4 +6,21 @@ export interface FrameResult {
   timestamp: number;
   image_url: string;
   score: number | null;
+  /** Title of the news story on screen around this frame. */
+  headline?: string | null;
+  /** The prompt matched that story's headline. */
+  headline_match?: boolean;
+}
+
+/** How the backend understood a prompt. */
+export interface PromptReading {
+  searched: string;
+  restored: boolean;
+  suggestions: string[];
+  translation: string | null;
+}
+
+export interface TextSearchResult {
+  frames: FrameResult[];
+  reading: PromptReading;
 }

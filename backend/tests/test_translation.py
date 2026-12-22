@@ -59,14 +59,12 @@ class CountingModel(LazyModel):
     def __init__(self):
         super().__init__()
         self.model = None
-        self.loads = 0
 
     @property
     def loaded(self):
         return self.model is not None
 
     def _load(self):
-        self.loads += 1
         self.model = object()
 
     def _unload(self):

@@ -108,6 +108,26 @@ class VectorStore:
         )
         return [[{**hit["entity"], "score": hit["distance"]} for hit in hits] for hits in results]
 
+    def search_ranges(self, vector, ranges: list[tuple[str, int, int]], limit: int = MAX_FRAMES_PER_VIDEO) -> list[dict]:
+        """Keyframes inside the given (video_id, first_frame, last_frame) ranges, scored against `vector`."""
+        if not ranges:
+            return []
+        params, clauses = {}, []
+        for i, (video_id, first, last) in enumerate(ranges):
+            params |= {f"v{i}": video_id, f"a{i}": first, f"b{i}": last}
+            clauses.append(f"(video_id == {{v{i}}} and frame_idx >= {{a{i}}} and frame_idx <= {{b{i}}})")
+        hits = self._ready().search(
+            self.collection,
+            data=[vector.tolist()],
+            anns_field="embedding",
+            filter=" or ".join(clauses),
+            filter_params=params,
+            search_params={"metric_type": METRIC, "params": {}},
+            limit=limit,
+            output_fields=FIELDS,
+        )[0]
+        return [{**hit["entity"], "score": hit["distance"]} for hit in hits]
+
     def match_text(self, field: str, term: str, limit: int) -> list[dict]:
         """Keyframes whose OCR or ASR text contains `term`, with that text included."""
         if field not in TEXT_FIELDS:

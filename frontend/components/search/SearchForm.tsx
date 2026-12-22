@@ -49,7 +49,7 @@ export default function SearchForm({ values, image, isLoading, onChange, onImage
         onKeyDown={submitOnEnter}
         rows={2}
         placeholder="a man riding a bicycle on a flooded street"
-        hint="Tiếng Anh thường cho kết quả tốt nhất. Enter để tìm, Shift+Enter để xuống dòng."
+        hint="Gõ tiếng Việt (có dấu hoặc không) hay tiếng Anh. Enter để tìm, Shift+Enter để xuống dòng."
       />
       <ImageDropzone file={image} onChange={onImageChange} />
 

@@ -18,7 +18,8 @@ Built by **Team Peakleball** (AIC2026-205) for the Ho Chi Minh City AI Challenge
 
 ## Features
 
-- **Text search:** describe a scene and get the closest keyframes, grouped by video. Vietnamese prompts are translated to English before they are encoded.
+- **Text search:** describe a scene and get the closest keyframes, grouped by video. Vietnamese prompts are translated to English before they are encoded, and accents are put back first when they were typed without them.
+- **News headlines:** a prompt that mentions a story ("đánh bạc xóc đĩa ở Gia Lai") also finds it by the headline shown on screen, and results carry the title of their story.
 - **Image search:** upload or paste an image, or find frames similar to a result.
 - **TRAKE:** describe a sequence of events and get the video and the keyframe for each one, in order.
 - **Video player:** opens at the exact frame and steps through it frame by frame.
@@ -41,10 +42,10 @@ flowchart LR
     subgraph online["Online: per request"]
         U[Browser] -->|cloudflared| FE["Next.js frontend :3000"]
         FE -->|/api proxy| BE["FastAPI backend :8000"]
-        BE --> T["envit5 vi→en<br/>(Vietnamese only)"]
+        BE --> T["Restore accents, envit5 vi→en<br/>(Vietnamese only)"]
         T --> Q["SigLIP2 + PE-Core text encoders<br/>z-scored, weighted 0.6 / 0.4"]
         Q -->|one search| M
-        M --> R["Top frames, optional OCR/ASR RRF,<br/>TRAKE alignment"]
+        M --> R["Top frames, headline match,<br/>optional OCR/ASR RRF, TRAKE alignment"]
         R --> FE
     end
 ```
@@ -58,6 +59,8 @@ Both models' scores are z-scored and mixed with fixed weights. That mixture is w
 | Image/text encoder | `google/siglip2-so400m-patch14-384` | 1.1 B, bf16 | 1152-d, z-scored, weight **0.6** |
 | Image/text encoder | `timm/PE-Core-L-14-336` | 671 M, fp16 | 1024-d, z-scored, weight **0.4** |
 | Query translation | `VietAI/envit5-translation` | 275 M | Vietnamese → English; text embedding = **0.7** translation + **0.3** original |
+| Missing accents | `nrl-ai/vn-diacritic-vit5-base` | 220 M | Restores unaccented Vietnamese from 5 words up; shorter prompts get suggestions |
+| Headlines | PP-OCRv6 + Qwen3.5-VL (offline) | | BM25 on accent-free syllables; a match adds up to **3** z-score points to the story's keyframes |
 | Vector search | Milvus standalone, FLAT index | 41,658 × 2176 | exact inner product, one search per query |
 | Text filters (optional) | OCR / ASR text in Milvus | | merged with reciprocal rank fusion (k = 60) |
 
@@ -96,6 +99,14 @@ Measured on an RTX 5060 Ti 16 GB over 41,658 keyframes from 103 videos (groups L
 | envit5-translation (275 M) | 0.447 | 0.569 | 107 ms | 1.0 GB |
 | **envit5, 0.7 translation + 0.3 original (used)** | 0.466 | 0.599 | 107 ms | 1.0 GB |
 | Qwen3.5-9B via Ollama | **0.500** | **0.609** | 361 ms | 6.6 GB |
+
+**Vietnamese typed without accents** (206 events)
+
+| Query | R@1 | R@10 | MRR |
+|---|---|---|---|
+| With accents | 0.573 | 0.898 | 0.682 |
+| Without accents, searched as typed | 0.102 | 0.223 | 0.147 |
+| **Without accents, restored (used)** | 0.451 | 0.825 | 0.581 |
 
 **TRAKE: ordered events in one video** (mean of R@1, 5, 20, 50, 100)
 
@@ -168,17 +179,32 @@ data_aic/
   embeddings/siglip2/L21_V001.npz
   embeddings/pe_core/L21_V001.npz
   embeddings/fusion_stats.npz
+  text/headlines.json          # optional on-screen headlines, see below
   text/L21_V001.jsonl          # optional OCR/ASR, see below
 ```
 
 <details>
-<summary>Download PE-Core and the translator into the mounted cache</summary>
+<summary>Download the models into the mounted cache</summary>
 
 ```bash
 export HF_HOME=/mnt/data/Application/hf_cache
 python -c "import open_clip; open_clip.create_model_and_transforms('hf-hub:timm/PE-Core-L-14-336')"
 python -c "from huggingface_hub import snapshot_download; snapshot_download('VietAI/envit5-translation')"
+python -c "from huggingface_hub import snapshot_download; snapshot_download('nrl-ai/vn-diacritic-vit5-base')"
 ```
+</details>
+
+<details>
+<summary>On-screen headlines (optional)</summary>
+
+Needs PaddleOCR, and Ollama with a vision model for titles with correct accents. The bar's position is set for the "60 Giây" bulletins (L21, L22).
+
+```bash
+pip install -r backend/requirements-extract.txt
+python -m backend.scripts.build_headlines                    # writes data_aic/text/headlines.json
+```
+
+Restart the API to load the file; Milvus does not need re-indexing.
 </details>
 
 <details>
