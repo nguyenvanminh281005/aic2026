@@ -2,6 +2,7 @@ import unittest
 
 from backend.app.services.headlines import Headline, HeadlineIndex
 from backend.app.services.retrieval import HEADLINE_WEIGHT, Retrieval
+from backend.app.services.slides import SlideIndex
 
 HEADLINES = [
     Headline("L21_V001", 1000, 1100, 25.0, "GIA LAI: BÁT QUÀ TANG DÁNH BAC XÓC DIA", "Gia Lai: bắt quả tang đánh bạc xóc đĩa"),
@@ -56,7 +57,7 @@ class Embedder:
 class RetrievalWithHeadlinesTests(unittest.TestCase):
     def test_story_frames_are_lifted_above_the_visual_ranking(self):
         store = Store()
-        rows = Retrieval(store, Embedder(), HeadlineIndex(HEADLINES)).search("đánh bạc xóc đĩa", "", "", 10)
+        rows = Retrieval(store, Embedder(), HeadlineIndex(HEADLINES), slides=SlideIndex([])).search("đánh bạc xóc đĩa", "", "", 10)
         self.assertEqual([row["frame_id"] for row in rows], ["story", "x"])
         self.assertGreater(rows[0]["score"], 3.0)
         self.assertLessEqual(rows[0]["score"], 2.0 + HEADLINE_WEIGHT)
@@ -66,7 +67,7 @@ class RetrievalWithHeadlinesTests(unittest.TestCase):
 
     def test_other_prompts_keep_their_visual_ranking(self):
         store = Store()
-        rows = Retrieval(store, Embedder(), HeadlineIndex(HEADLINES)).search("con mèo nằm ngủ", "", "", 10)
+        rows = Retrieval(store, Embedder(), HeadlineIndex(HEADLINES), slides=SlideIndex([])).search("con mèo nằm ngủ", "", "", 10)
         self.assertEqual(rows, [{"frame_id": "x", "video_id": "L24_V001", "frame_idx": 5, "score": 3.0}])
         self.assertIsNone(store.ranges)
 

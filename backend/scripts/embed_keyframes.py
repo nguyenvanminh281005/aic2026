@@ -6,6 +6,7 @@
 """
 
 import argparse
+import json
 
 import numpy as np
 from loguru import logger
@@ -31,6 +32,15 @@ def load_batch(paths):
         with Image.open(path) as image:
             images.append(image.convert("RGB"))
     return embedder.preprocess_images(images)
+
+
+def slide_frames() -> dict[str, set[int]]:
+    if not settings.slides_path.is_file():
+        return {}
+    frames: dict[str, set[int]] = {}
+    for slide in json.loads(settings.slides_path.read_text(encoding="utf-8")):
+        frames.setdefault(slide["video_id"], set()).add(slide["frame"])
+    return frames
 
 
 def pending_videos(groups: list[str], force: bool, output_dir) -> list[str]:
@@ -64,6 +74,10 @@ def main():
         return
 
     frames = {v: sorted((settings.keyframe_dir / v).glob("*.jpg")) for v in videos}
+    # Lectures are indexed by slide (scripts/build_slides.py), not by keyframe.
+    for video_id, wanted in slide_frames().items():
+        if video_id in frames:
+            frames[video_id] = [path for path in frames[video_id] if parse_frame_id(path.stem)[1] in wanted]
     batches = [
         paths[i : i + args.batch_size] for paths in frames.values() for i in range(0, len(paths), args.batch_size)
     ]

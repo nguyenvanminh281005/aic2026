@@ -12,6 +12,8 @@ export interface FrameResult {
   headline?: string | null;
   /** The prompt matched that story's headline. */
   headline_match?: boolean;
+  /** Second to start playing from when it is not the frame itself (start of a lecture slide). */
+  play_from?: number | null;
 }
 
 /** How the backend understood a prompt. */

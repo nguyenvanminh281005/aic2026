@@ -6,6 +6,7 @@ import numpy as np
 from backend.app.db.vector_store import like_pattern
 from backend.app.services.headlines import HeadlineIndex
 from backend.app.services.retrieval import Retrieval, fuse, prompt_chunks
+from backend.app.services.slides import SlideIndex
 
 
 class FakeEmbedder:
@@ -23,7 +24,7 @@ class FakeStore:
 
 class RetrievalTests(unittest.TestCase):
     def setUp(self):
-        self.retrieval = Retrieval(store=FakeStore(), embedder=FakeEmbedder(), headlines=HeadlineIndex([]))
+        self.retrieval = Retrieval(store=FakeStore(), embedder=FakeEmbedder(), headlines=HeadlineIndex([]), slides=SlideIndex([]))
 
     def test_prompt_only_keeps_cosine_scores(self):
         rows = self.retrieval.search("news", "", "", 10)
@@ -46,7 +47,7 @@ class RetrievalTests(unittest.TestCase):
         )
         titles.search.return_value = []
         store.search.return_value = [[]]
-        Retrieval(store, embedder, titles).search(query, "", "", 10)
+        Retrieval(store, embedder, titles, slides=SlideIndex([])).search(query, "", "", 10)
         embedder.encode_texts.assert_called_once()
         titles.search.assert_called_once_with(query)
         store.search.assert_called_once()

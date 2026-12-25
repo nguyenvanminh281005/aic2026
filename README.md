@@ -20,6 +20,7 @@ Built by **Team Peakleball** (AIC2026-205) for the Ho Chi Minh City AI Challenge
 
 - **Text search:** describe a scene and get the closest keyframes, grouped by video. Vietnamese prompts are translated to English before they are encoded, and accents are put back first when they were typed without them.
 - **News headlines:** a prompt that mentions a story ("đánh bạc xóc đĩa ở Gia Lai") also finds it by the headline shown on screen, and results carry the title of their story.
+- **Lecture slides:** a prompt about a lesson finds the slide by the text written on it, and the video plays from the moment that slide appears.
 - **Image search:** upload or paste an image, or find frames similar to a result.
 - **TRAKE:** describe a sequence of events and get the video and the keyframe for each one, in order.
 - **Video player:** opens at the exact frame and steps through it frame by frame.
@@ -151,7 +152,7 @@ Settings in `.env`:
 |---|---|---|
 | `DATA_DIR` | `./data_aic` | videos, keyframes, embeddings |
 | `HF_CACHE` | `~/.cache/huggingface` | model weights (the container runs offline) |
-| `VIDEO_GROUPS` | `L21,L22,L24` | video groups to index and serve |
+| `VIDEO_GROUPS` | `L21,L22,L24,L25` | video groups to index and serve |
 | `MODEL_IDLE_MINUTES` | `15` | free GPU models after this many idle minutes, `0` keeps them loaded |
 | `FRONTEND_BIND` / `FRONTEND_PORT` | `127.0.0.1` / `3000` | where the UI listens |
 
@@ -180,6 +181,7 @@ data_aic/
   embeddings/pe_core/L21_V001.npz
   embeddings/fusion_stats.npz
   text/headlines.json          # optional on-screen headlines, see below
+  text/slides.json             # optional lecture slides, see below
   text/L21_V001.jsonl          # optional OCR/ASR, see below
 ```
 
@@ -205,6 +207,17 @@ python -m backend.scripts.build_headlines                    # writes data_aic/t
 ```
 
 Restart the API to load the file; Milvus does not need re-indexing.
+</details>
+
+<details>
+<summary>Lecture slides (optional)</summary>
+
+Needs PaddleOCR. Run it before `embed_keyframes`, which then keeps one keyframe per slide for these videos (L25).
+
+```bash
+pip install -r backend/requirements-extract.txt
+python -m backend.scripts.build_slides                       # writes data_aic/text/slides.json
+```
 </details>
 
 <details>

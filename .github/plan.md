@@ -9,14 +9,14 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 ## Đang làm
 
 - **Đã lên demo thật (22/12):** A2 (gõ không dấu) và tìm theo tiêu đề tin. Commit `9a681fc`, `32228a1`, đã đẩy lên nhánh `minh`, chưa gộp vào `main`. Quay về bản cũ: tag lại image `aic2026-{backend,frontend}:before-limits` (trước khi có giới hạn) hoặc `:before-headlines` thành `latest` rồi `docker compose up -d --no-build`.
-- **X18b và X21 đã chấm xong (24/12, 22:06).** Hai model đã nhúng đủ 68.015 frame, kiểm tra đạt. Không còn job thí nghiệm chạy. Chưa thay chỉ mục thật vì 15 câu thi giảm số cảnh đúng ở hạng 1. Demo vẫn tắt theo yêu cầu, bật lại bằng `docker compose start`. Không thay đổi Milvus.
+- **X18b và X21 đã chấm xong (24/12, 22:06).** Hai model đã nhúng đủ 68.015 frame, kiểm tra đạt. Không còn job thí nghiệm chạy. Chưa thay chỉ mục thật vì 15 câu thi giảm số cảnh đúng ở hạng 1. Chỉ mục cũ giữ nguyên.
 - **X02 và X07 đã chấm lại ngày 24/12.** Bộ đầy đủ `x02_testset/drafts_reviewed.jsonl` gồm 120 clip đã soát, 35 bị loại. Chỉ chấm với `X02_DRAFTS=$PWD/data_aic/experiments/x02_testset/drafts_kept.jsonl` từ gốc repo (85 clip, L21 26, L22 26, L24 33). Đã có 488 chuỗi mã hóa gồm cả các câu con và 15 câu thật.
-- **X07 đã vào mã nguồn (25/12), mặc định tắt.** Bật bằng `SENTENCE_CONTEXT=true`. Backend khớp bản tính đủ điểm ở 227/227 câu. Chưa commit, chưa build, chưa lên demo. Chi tiết ở "X07 trong backend".
-- **X20 đã chấm xong (25/12), đạt** ở vòng kiểm tra lại bằng câu mới. Chưa đưa vào backend: L25 chưa có trong demo và máy không có file video để phát. Không còn job chạy.
-- **X19b đã chuẩn bị, chờ GPU.** 32 câu đã khóa, `x19_lion/scenes/describe.py` chưa chạy lần nào. Cần khoảng 75 phút GPU. `ezviz` đang dùng 0,7 GB nên phải hỏi chủ project trước.
-- **A5 và A6** đã sửa ở mã nguồn nhánh `minh`, chưa commit, chưa triển khai. Demo vẫn tắt theo yêu cầu, không đổi Milvus.
-- **Kiểm tra gần nhất (25/12).** 74 test backend đạt. X07 đã thử qua HTTP với server CPU ở cổng riêng, cả bật và tắt. Frontend không đổi so với lần kiểm tra 24/12.
-- **Kế tiếp.** Chủ project quyết có bật X07 trên demo không, và có đưa L25 vào không. Chạy X19b khi được dùng GPU. X18b: xem "Chấm lại 15 câu thật". Nhóm A còn A3, A4, A7.
+- **Bản mới đã build, chưa mở (25/12).** Gồm A5, A6, X07 (bật mặc định) và bài giảng L25 (X20). Container đã tạo từ image mới nhưng đang dừng, vì demo tắt theo yêu cầu và frontend chạy là tunnel đưa ra công khai. Mở bằng `docker compose start`. Commit trên nhánh `minh`, chưa đẩy lên GitHub.
+- **Quay lại bản trước L25.** Tag `aic2026-{backend,frontend}:before-lectures` thành `latest`, rồi `VIDEO_GROUPS=L21,L22,L24 docker compose up -d --no-build`, và xóa các dòng `video_id like "L25%"` trong Milvus `aic2026_fused`. Vector cũ và `fusion_stats.npz` không đổi. Chỉ tắt X07: `SENTENCE_CONTEXT=false`.
+- **X19b đang chạy (bắt đầu 08:42 ngày 25/12, chủ project đã cho dùng GPU).** `x19_lion/scenes/describe.py` mô tả 1.835 cảnh L24 bằng qwen3.5:9b, khoảng 3,2 giây mỗi cảnh, chạy lại thì làm tiếp phần còn thiếu. Xong thì viết script chấm theo `x19_lion/scenes/README.md`, ngưỡng đã khóa ở đó.
+- **Kiểm tra gần nhất (25/12).** 82 test backend, TypeScript và ESLint đạt. Đã thử qua API trong container GPU (bảng ở "X20") và bấm phát thử một slide bằng trình duyệt.
+- **Kế tiếp.** Chấm X19b. X18b: xem "Chấm lại 15 câu thật". Nhóm A còn A3, A4, A7.
+- `logs/requests/2026-12-25.jsonl` toàn là câu đo, không phải câu của khách.
 - Có project khác dùng chung GPU: xem `nvidia-smi` trước mỗi job.
 
 ## Tiến độ
@@ -24,8 +24,8 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 | Việc | Trạng thái |
 |---|---|
 | Tranh luận 3 agent, 2 vòng | Xong 22/12 |
-| Nhóm A: sửa demo, không cần GPU | A1, A2, A8 đã lên demo. A5, A6 đã kiểm tra cục bộ |
-| Nhóm B: thí nghiệm | X01, X03, X04 đạt. X05 gần đạt. X02 đã soát xong. X07 đạt sát ngưỡng khi chỉ dùng ảnh, chưa đạt khi cộng OCR. X07 giảm OCR qua bộ kiểm tra mới, đã có trong backend, đang tắt. X18a, X18b và X21 đã đo, giữ chỉ mục cũ. X19a không đạt, X19b chờ GPU. X20 đạt, chưa tích hợp |
+| Nhóm A: sửa demo, không cần GPU | A1, A2, A8 đã lên demo. A5, A6 đã build, chờ mở demo |
+| Nhóm B: thí nghiệm | X01, X03, X04 đạt. X05 gần đạt. X02 đã soát xong. X07 đạt sát ngưỡng khi chỉ dùng ảnh, chưa đạt khi cộng OCR. X07 giảm OCR qua bộ kiểm tra mới, đã có trong backend, bật mặc định. X18a, X18b và X21 đã đo, giữ chỉ mục cũ. X19a không đạt, X19b đang chạy. X20 đạt, đã tích hợp cùng L25 |
 | Nhóm C: mở rộng | Mục lục bản tin đã có dữ liệu |
 
 ## Hiện trạng đo được (trước các thay đổi ngày 22/12)
@@ -144,7 +144,7 @@ Quy tắc chung:
 
 - **Bỏ cách gộp top K của Milvus**: không mức K nào đạt cả ba ngưỡng đã ghi trước. Đổi lại tốn thêm ~363 MB RAM. Kho 193.000 frame sẽ cần ~1,7 GB, lúc đó xem lại.
 - Qua HTTP (`http.sh true|false CỔNG`), tắt → bật. 15 câu thật: video hạng 1 giữ 11, top 5 14 → 15, frame top 10 giữ 14. 32 câu mới: video hạng 1 24 → 29, top 5 31 → 32, frame top 10 29 → 31. Câu không dấu, câu 573 ký tự và câu tiếng Anh đều chạy.
-- Đỉnh RAM của server CPU 4.635 → 5.199 MiB. Chưa đo RAM và độ trễ trong container dùng GPU.
+- Đỉnh RAM của server CPU 4.635 → 5.199 MiB. Trong container GPU, sau cả 305 câu ở mục X20, backend dùng 2,7 GB trên giới hạn 8 GB.
 - Tối đa 12 ý mỗi câu, nhiều hơn thì ghép các ý liền nhau.
 
 ### X20: chữ trên slide bài giảng, 25/12
@@ -160,8 +160,21 @@ Quy tắc chung:
 | **19 câu mới**, bỏ ngưỡng, trọng số 15 (đã khóa) | 17 | 19 | 16 |
 
 - Cách chốt đầu tiên hụt ngưỡng 0,8 (0,793), vì ngưỡng khớp của tiêu đề tin chặn mất 10/29 câu. OCR hay rụng nguyên âm có dấu ("rng đc dng").
-- 225 câu cũ của demo (15 câu thật, 85 câu dài, 85 câu ngắn, 40 câu tiêu đề): không câu nào mất video top 5.
+- Câu cũ của demo (15 câu thật, 32 câu nhiều ý, 85 câu dài, 85 câu ngắn, 40 câu tiêu đề): không câu nào mất video top 5 vì L25, đã kiểm tra lại trong container (`x20_slides/pushed_out.py`).
 - Muốn đưa lên phải gộp mỗi slide thành một kết quả. Để nguyên frame thì một slide chiếm hết chỗ, đúng slide trong 10 frame đầu chỉ 7/19.
+- **Đã tích hợp.** `scripts/build_slides.py` tạo `text/slides.json` (2.215 slide có chữ), `services/slides.py` tìm bằng BM25, mỗi slide một dòng trong Milvus, nạp bằng `index_milvus --groups L25 --add` (giữ thống kê cũ). Kho 41.658 → 43.873 frame. Bấm phát sẽ bắt đầu từ đầu slide (`play_from`).
+- Kết quả qua API của container GPU, đủ L25, X07 bật (`x20_slides/http_all.py`):
+
+| Bộ | Video hạng 1 | Video top 5 | Đúng cảnh hoặc slide trong top 10 |
+|---|---|---|---|
+| 29 câu bài giảng đầu | 21 | 28 | 24 |
+| 19 câu bài giảng mới | 17 | 19 | 16 |
+| 15 câu thật | 11 | 15 | 14 |
+| 32 câu nhiều ý | 29 | 32 | 31 |
+| 85 câu X02 dài | 55 | 70 | 55 |
+| 85 câu X02 ngắn | 38 | 61 | 41 |
+| 40 câu tiêu đề tin | 34 | 39 | 37 |
+
 - Giới hạn: người viết câu nhìn thấy slide, khách thật có thể dùng từ khác. Công thức và ký hiệu OCR kém.
 
 ### Chấm lại 15 câu thật cho X18b, 25/12

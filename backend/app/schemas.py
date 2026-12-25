@@ -2,6 +2,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.app.core.library import library, make_frame_id
 from backend.app.services.headlines import headline_index
+from backend.app.services.slides import slide_index
 
 DEFAULT_TOP_K = 100
 MAX_TOP_K = 200
@@ -20,11 +21,14 @@ class Frame(BaseModel):
     # News story on screen around this keyframe, and whether the prompt matched it.
     headline: str | None = None
     headline_match: bool = False
+    # Where playback should start: a slide is indexed by its last keyframe, but shown from its first.
+    play_from: float | None = None
 
     @classmethod
     def from_row(cls, row: dict) -> "Frame":
         frame_id = row.get("frame_id") or make_frame_id(row["video_id"], row["frame_idx"])
         label, duration = library.result_info(row["video_id"])
+        slide_start = slide_index.start_of(row["video_id"], row["frame_idx"])
         return cls(
             frame_id=frame_id,
             video_id=row["video_id"],
@@ -37,6 +41,7 @@ class Frame(BaseModel):
             score=row.get("score"),
             headline=row.get("headline") or headline_index.title_at(row["video_id"], row["frame_idx"]),
             headline_match=row.get("headline_match", False),
+            play_from=None if slide_start is None else round(slide_start / row["fps"], 3),
         )
 
 

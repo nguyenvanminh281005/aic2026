@@ -114,6 +114,7 @@ export default function FrameResults({ frames }: { frames: FrameResult[] }) {
           videoId={playing.video_id}
           frameIdx={playing.frame_idx}
           fps={playing.fps}
+          startSeconds={playing.play_from}
           onClose={() => setPlaying(null)}
         />
       )}

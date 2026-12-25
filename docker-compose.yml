@@ -13,7 +13,7 @@ services:
     environment:
       MILVUS_HOST: milvus
       MILVUS_PORT: 19530
-      VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
+      VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24,L25}
       # GPU models are freed after this many idle minutes (0 keeps them loaded).
       MODEL_IDLE_MINUTES: ${MODEL_IDLE_MINUTES:-15}
       # Match prompts with several sentences sentence by sentence too (~360 MB of RAM).

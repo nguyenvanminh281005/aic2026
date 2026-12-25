@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     DATA_DIR: Path = PROJECT_ROOT / "data_aic"
     # Only these video groups are indexed (comma separated).
-    VIDEO_GROUPS: str = "L21,L22,L24"
+    VIDEO_GROUPS: str = "L21,L22,L24,L25"
 
     SIGLIP_MODEL: str = "google/siglip2-so400m-patch14-384"
     SIGLIP_DIM: int = 1152
@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     @property
     def headlines_path(self) -> Path:
         return self.DATA_DIR / "text" / "headlines.json"
+
+    @property
+    def slides_path(self) -> Path:
+        return self.DATA_DIR / "text" / "slides.json"
 
     @property
     def fused_dim(self) -> int:

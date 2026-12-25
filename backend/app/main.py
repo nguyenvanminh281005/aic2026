@@ -17,6 +17,7 @@ from backend.app.services.headlines import headline_index
 from backend.app.services.pe_core import pe_embedder
 from backend.app.services.lazy_model import IdleUnloader, model_details, model_status
 from backend.app.services.sentence_context import context_index
+from backend.app.services.slides import slide_index
 
 
 @asynccontextmanager
@@ -69,6 +70,7 @@ def health():
         "idle": {"unload_after_minutes": settings.MODEL_IDLE_MINUTES, "models": model_details()},
         "text_filters": {name: vector_store.has_text(f"{name}_text") for name in ("ocr", "asr")},
         "headlines": len(headline_index.headlines),
+        "slides": len(slide_index.slides),
         "sentence_context": context_index is not None,
     }
 

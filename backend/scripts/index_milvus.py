@@ -7,6 +7,7 @@ OCR/ASR text is optional. When data_aic/text/<video_id>.jsonl exists, each line
 {"frame_idx": 420, "ocr_text": "...", "asr_text": "..."} is attached to that keyframe.
 
     python -m backend.scripts.index_milvus --recreate
+    python -m backend.scripts.index_milvus --groups L25 --add   # more videos, the rest stays as it is
 """
 
 import argparse
@@ -54,14 +55,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--groups", default=settings.VIDEO_GROUPS)
     parser.add_argument("--recreate", action="store_true", help="Drop the collection first")
+    parser.add_argument(
+        "--add",
+        action="store_true",
+        help="Keep the saved statistics, so keyframes already indexed stay valid. Refitting them on 4.6 times the "
+        "keyframes hardly changed the ranking (data_aic/experiments/x05_bigger_index)",
+    )
     args = parser.parse_args()
+    if args.add and args.recreate:
+        parser.error("--add keeps the collection, --recreate drops it")
 
     videos = load_keyframe_embeddings(groups=split_csv(args.groups))
     if not videos:
         raise SystemExit(f"No embeddings in {settings.embedding_dir}; run embed_keyframes first.")
 
-    parts = [np.concatenate([data[name] for data in videos.values()]) for name in MODEL_NAMES]
-    space = FusionSpace.fit(parts, (settings.SIGLIP_WEIGHT, 1 - settings.SIGLIP_WEIGHT), settings.fusion_stats_path)
+    weights = (settings.SIGLIP_WEIGHT, 1 - settings.SIGLIP_WEIGHT)
+    if args.add:
+        space = FusionSpace(weights, settings.fusion_stats_path)
+    else:
+        parts = [np.concatenate([data[name] for data in videos.values()]) for name in MODEL_NAMES]
+        space = FusionSpace.fit(parts, weights, settings.fusion_stats_path)
 
     if args.recreate:
         vector_store.recreate()

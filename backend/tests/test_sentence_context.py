@@ -5,8 +5,9 @@ from unittest.mock import Mock
 import numpy as np
 
 from backend.app.services.headlines import Headline, HeadlineIndex
-from backend.app.services.retrieval import Retrieval
+from backend.app.services.retrieval import SLIDE_WEIGHT, Retrieval
 from backend.app.services.sentence_context import MAX_SENTENCES, ContextIndex, sentences
+from backend.app.services.slides import Slide, SlideIndex
 
 SPACE = SimpleNamespace(dims=[3, 2], keyframes=lambda parts: np.concatenate(parts, axis=1))
 
@@ -80,8 +81,8 @@ class RetrievalWithContextTests(unittest.TestCase):
         self.store.search.return_value = [[]]
         self.embedder.encode_texts.side_effect = lambda texts: np.ones((len(texts), 5), dtype=np.float32)
 
-    def retrieval(self, headlines=()):
-        return Retrieval(self.store, self.embedder, HeadlineIndex(list(headlines)), self.index)
+    def retrieval(self, headlines=(), slides=()):
+        return Retrieval(self.store, self.embedder, HeadlineIndex(list(headlines)), self.index, SlideIndex(slides))
 
     def test_single_sentence_still_asks_milvus(self):
         self.retrieval().search("một người đi xe đạp", "", "", 5)
@@ -107,6 +108,19 @@ class RetrievalWithContextTests(unittest.TestCase):
         for row in rows:
             self.assertNotIn("lift", row)
             self.assertEqual(row.get("headline_match", False), row["video_id"] == "L21_V003")
+
+    def test_matching_slide_is_lifted(self):
+        frame = int(self.videos["L21_V003"]["frame_idx"][4])
+        slide = Slide("L21_V003", frame, 0, 25.0, "Phong xa la hien tuong hat nhan khong ben vung")
+        prompt = "Bài giảng về phóng xạ. Hạt nhân không bền vững."
+        plain, lifted = (
+            {row["frame_id"]: row["score"] for row in self.retrieval(slides=slides).search(prompt, "", "", 100)}
+            for slides in ((), (slide,))
+        )
+        strength = SlideIndex([slide]).search(prompt)[0][1]
+        gains = {frame_id: lifted[frame_id] - score for frame_id, score in plain.items()}
+        self.assertAlmostEqual(gains.pop(f"L21_V003_frame_{frame:06d}"), SLIDE_WEIGHT * strength, places=4)
+        self.assertTrue(all(abs(gain) < 1e-6 for gain in gains.values()))
 
 
 if __name__ == "__main__":
