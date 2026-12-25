@@ -1,6 +1,9 @@
 """Prompt search with on-screen headlines, optionally fused with OCR and ASR text matches."""
 
 from difflib import SequenceMatcher
+from textwrap import wrap
+
+import numpy as np
 
 from backend.app.db.vector_store import like_pattern, vector_store
 from backend.app.services.fusion import encoder
@@ -12,6 +15,14 @@ CANDIDATES_PER_RESULT = 5
 # z-score points a fully matching headline adds to the keyframes of its story. 2, 3, 4 and 6 were compared on
 # data_aic/experiments/x03_ocr: from 3 on nothing more is gained, and at 6 ordinary prompts start to lose.
 HEADLINE_WEIGHT = 3.0
+
+
+def prompt_chunks(query: str) -> list[str]:
+    """Keep existing prompts intact. Give the tail of longer ones its own encoder input."""
+    if len(query) <= 500:
+        return [query]
+    # Short passages reduce truncation by the translator and the 32-token PE encoder.
+    return wrap(" ".join(query.split()), width=96, break_on_hyphens=False)
 
 
 def fuse(rankings: list[list[dict]], limit: int) -> list[dict]:
@@ -35,7 +46,14 @@ class Retrieval:
 
     def _prompt_ranking(self, query: str, limit: int) -> list[dict]:
         """Visual ranking, with the keyframes of news stories whose headline matches the prompt lifted."""
-        vector = self.embedder.encode_texts([query])[0]
+        chunks = prompt_chunks(query)
+        vectors = self.embedder.encode_texts(chunks)
+        # Milvus uses inner products. Averaging vectors averages their visual scores in one search.
+        # A short final fragment should not count as much as a full passage.
+        vector = vectors[0]
+        if len(chunks) > 1:
+            weights = np.array([len(chunk) for chunk in chunks], dtype=np.float32)
+            vector = np.average(vectors, axis=0, weights=weights)
         rows = {row["frame_id"]: row for row in self.store.search([vector], limit)[0]}
         matches = self.headlines.search(query)
         if not matches:

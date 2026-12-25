@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from backend.app.core.library import make_frame_id
+from backend.app.core.library import library, make_frame_id
 from backend.app.services.headlines import headline_index
 
 DEFAULT_TOP_K = 100
@@ -15,6 +15,8 @@ class Frame(BaseModel):
     timestamp: float
     image_url: str
     score: float | None = None
+    video_label: str | None = None
+    video_duration: float | None = None
     # News story on screen around this keyframe, and whether the prompt matched it.
     headline: str | None = None
     headline_match: bool = False
@@ -22,9 +24,12 @@ class Frame(BaseModel):
     @classmethod
     def from_row(cls, row: dict) -> "Frame":
         frame_id = row.get("frame_id") or make_frame_id(row["video_id"], row["frame_idx"])
+        label, duration = library.result_info(row["video_id"])
         return cls(
             frame_id=frame_id,
             video_id=row["video_id"],
+            video_label=label,
+            video_duration=duration,
             frame_idx=row["frame_idx"],
             fps=row["fps"],
             timestamp=round(row["frame_idx"] / row["fps"], 3),
@@ -36,7 +41,7 @@ class Frame(BaseModel):
 
 
 class TextSearch(BaseModel):
-    query: str = Field(default="", max_length=500)
+    query: str = Field(default="", max_length=1000)
     ocr: str = Field(default="", max_length=200)
     asr: str = Field(default="", max_length=200)
     top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)

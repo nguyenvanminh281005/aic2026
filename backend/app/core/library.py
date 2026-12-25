@@ -4,8 +4,11 @@ Identifiers coming from requests are validated against strict patterns before
 they are used to build a path or a database filter.
 """
 
+import json
+import math
 import re
-from functools import cached_property
+from datetime import datetime
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from backend.app.core.config import settings
@@ -42,6 +45,38 @@ class VideoLibrary:
 
     def video_path(self, video_id: str) -> Path | None:
         return self.videos.get(video_id)
+
+    @lru_cache(maxsize=1024)
+    def result_info(self, video_id: str) -> tuple[str | None, float | None]:
+        """Display label and timeline length from the optional local media-info files."""
+        if not re.fullmatch(VIDEO_ID_PATTERN, video_id):
+            return None, None
+        path = self.data_dir / "media-info" / f"{video_id}.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, None
+        if not isinstance(data, dict):
+            return None, None
+        length = data.get("length")
+        if type(length) not in (float, int) or not 0 < length < math.inf:
+            length = None
+        title = data.get("title")
+        if not isinstance(title, str):
+            return None, length
+        title = " ".join(title.partition("#")[0].split())
+        # Evening broadcasts can be uploaded the following day.
+        news = re.match(r"^(60 Giây (?:Sáng|Chiều)) - Ngày (\d{8})\b", title)
+        if news:
+            try:
+                date = datetime.strptime(news[2], "%d%m%Y")
+                return f"{news[1]} · {date:%d/%m/%Y}", length
+            except ValueError:
+                pass
+        published = data.get("publish_date")
+        if isinstance(published, str) and re.fullmatch(r"\d{2}/\d{2}/\d{4}", published):
+            title = f"{title} · Đăng {published}" if title else f"Đăng {published}"
+        return title or None, length
 
     def keyframe_path(self, frame_id: str) -> Path | None:
         try:

@@ -6,6 +6,8 @@ export interface FrameResult {
   timestamp: number;
   image_url: string;
   score: number | null;
+  video_label?: string | null;
+  video_duration?: number | null;
   /** Title of the news story on screen around this frame. */
   headline?: string | null;
   /** The prompt matched that story's headline. */

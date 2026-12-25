@@ -13,7 +13,7 @@ from backend.app.db.vector_store import vector_store
 from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, PromptReading, TextSearch, TextSearchResult
 from backend.app.services.diacritics import prompt_reader
 from backend.app.services.fusion import encoder
-from backend.app.services.retrieval import retrieval
+from backend.app.services.retrieval import prompt_chunks, retrieval
 from backend.app.services.translation import is_vietnamese, translator
 
 router = APIRouter(tags=["search"])
@@ -42,7 +42,10 @@ def search_by_text(params: TextSearch, request: Request) -> TextSearchResult:
     frames = [Frame.from_row(row) for row in rows]
     reading = PromptReading(searched=prompt.text, restored=prompt.restored, suggestions=list(prompt.suggestions))
     if translator and is_vietnamese(prompt.text):
-        reading.translation = translator.translate([prompt.text])[0]  # cached by the search above
+        chunks = prompt_chunks(prompt.text)
+        vietnamese = [chunk for chunk in chunks if is_vietnamese(chunk)]
+        translated = iter(translator.translate(vietnamese))  # cached by the search above
+        reading.translation = " ".join(next(translated) if is_vietnamese(chunk) else chunk for chunk in chunks)
     note(request, "search.text", result=_summary(frames) | reading.model_dump(exclude_defaults=True, exclude={"searched"}))
     return TextSearchResult(frames=frames, reading=reading)
 
