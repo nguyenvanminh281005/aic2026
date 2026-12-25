@@ -16,6 +16,8 @@ services:
       VIDEO_GROUPS: ${VIDEO_GROUPS:-L21,L22,L24}
       # GPU models are freed after this many idle minutes (0 keeps them loaded).
       MODEL_IDLE_MINUTES: ${MODEL_IDLE_MINUTES:-15}
+      # Match prompts with several sentences sentence by sentence too (~360 MB of RAM).
+      SENTENCE_CONTEXT: ${SENTENCE_CONTEXT:-true}
       # Limits on GPU searches (backend/app/core/config.py).
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       TRAKE_REFINE: ${TRAKE_REFINE:-false}

@@ -16,6 +16,7 @@ from backend.app.services.embedding import embedder
 from backend.app.services.headlines import headline_index
 from backend.app.services.pe_core import pe_embedder
 from backend.app.services.lazy_model import IdleUnloader, model_details, model_status
+from backend.app.services.sentence_context import context_index
 
 
 @asynccontextmanager
@@ -25,9 +26,15 @@ async def lifespan(_app: FastAPI):
     unloader = IdleUnloader(settings.MODEL_IDLE_MINUTES * 60)
     unloader.start()
     try:
-        logger.info(f"{vector_store.count()} keyframes indexed, {len(library.videos)} videos on disk")
+        indexed = vector_store.count()
+        logger.info(f"{indexed} keyframes indexed, {len(library.videos)} videos on disk")
     except Exception as exc:
+        indexed = None
         logger.error(f"Vector store is not ready: {exc}")
+    if context_index is not None:
+        context_index.load()  # stops the start-up if the embeddings are missing, instead of failing on every search
+        if indexed not in (None, context_index.count):
+            logger.warning(f"Sentence context has {context_index.count} keyframes, Milvus {indexed}; index again")
     yield
     unloader.stop()
 
@@ -62,6 +69,7 @@ def health():
         "idle": {"unload_after_minutes": settings.MODEL_IDLE_MINUTES, "models": model_details()},
         "text_filters": {name: vector_store.has_text(f"{name}_text") for name in ("ocr", "asr")},
         "headlines": len(headline_index.headlines),
+        "sentence_context": context_index is not None,
     }
 
 

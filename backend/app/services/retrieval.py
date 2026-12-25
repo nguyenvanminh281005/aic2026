@@ -8,6 +8,7 @@ import numpy as np
 from backend.app.db.vector_store import like_pattern, vector_store
 from backend.app.services.fusion import encoder
 from backend.app.services.headlines import HeadlineIndex, headline_index
+from backend.app.services.sentence_context import ContextIndex, context_index, sentences
 
 # Standard constant of reciprocal rank fusion.
 RRF_K = 60
@@ -39,21 +40,32 @@ def fuse(rankings: list[list[dict]], limit: int) -> list[dict]:
 
 
 class Retrieval:
-    def __init__(self, store=vector_store, embedder=encoder, headlines: HeadlineIndex = headline_index):
+    def __init__(
+        self,
+        store=vector_store,
+        embedder=encoder,
+        headlines: HeadlineIndex = headline_index,
+        context: ContextIndex | None = context_index,
+    ):
         self.store = store
         self.embedder = embedder
         self.headlines = headlines
+        self.context = context
 
     def _prompt_ranking(self, query: str, limit: int) -> list[dict]:
         """Visual ranking, with the keyframes of news stories whose headline matches the prompt lifted."""
         chunks = prompt_chunks(query)
-        vectors = self.embedder.encode_texts(chunks)
+        parts = sentences(query) if self.context is not None else []
+        vectors = self.embedder.encode_texts([*chunks, *parts])
+        vectors, by_sentence = vectors[: len(chunks)], vectors[len(chunks) :]
         # Milvus uses inner products. Averaging vectors averages their visual scores in one search.
         # A short final fragment should not count as much as a full passage.
         vector = vectors[0]
         if len(chunks) > 1:
             weights = np.array([len(chunk) for chunk in chunks], dtype=np.float32)
             vector = np.average(vectors, axis=0, weights=weights)
+        if parts:
+            return self._context_ranking(query, vector, by_sentence, limit)
         rows = {row["frame_id"]: row for row in self.store.search([vector], limit)[0]}
         matches = self.headlines.search(query)
         if not matches:
@@ -76,6 +88,16 @@ class Retrieval:
             }
         lifted = [row | lifts.get(frame_id, {}) for frame_id, row in rows.items()]
         return sorted(lifted, key=lambda row: (-row["score"], row["frame_id"]))[:limit]
+
+    def _context_ranking(self, query: str, vector, by_sentence, limit: int) -> list[dict]:
+        """Ranking of a prompt with several sentences. A headline speaks for the whole prompt, which is half the score."""
+        matches = self.headlines.search(query)
+        lifts = [(headline.video_id, *headline.frame_range, HEADLINE_WEIGHT / 2 * strength) for headline, strength in matches]
+        rows = self.context.search(vector, by_sentence, limit, lifts)
+        for row in rows:
+            if (lift := row.pop("lift", None)) is not None:
+                row |= {"headline": matches[lift][0].title or None, "headline_match": True}
+        return rows
 
     def _text_ranking(self, field: str, term: str, limit: int) -> list[dict]:
         rows = self.store.match_text(field, term, limit)

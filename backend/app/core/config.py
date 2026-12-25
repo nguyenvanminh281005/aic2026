@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     RESTORE_DIACRITICS: bool = True
     DIACRITIC_MODEL: str = "nrl-ai/vn-diacritic-vit5-base"
 
+    # Prompts with several sentences are also matched sentence by sentence (services/sentence_context.py).
+    SENTENCE_CONTEXT: bool = True
+
     # GPU models are unloaded after this many minutes without requests (0 keeps them loaded).
     MODEL_IDLE_MINUTES: float = 15
 
