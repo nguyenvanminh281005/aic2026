@@ -7,11 +7,12 @@ from fastapi import APIRouter, File, HTTPException, Path, Query, Request, Upload
 from PIL import Image
 
 from backend.app.core.config import settings
-from backend.app.core.library import FRAME_ID_PATTERN, VIDEO_ID_PATTERN
+from backend.app.core.library import FRAME_ID_PATTERN, VIDEO_ID_PATTERN, library
 from backend.app.core.request_log import note
 from backend.app.db.vector_store import vector_store
 from backend.app.schemas import DEFAULT_TOP_K, MAX_TOP_K, Frame, PromptReading, TextSearch, TextSearchResult
 from backend.app.services.diacritics import prompt_reader
+from backend.app.services.examples import examples
 from backend.app.services.fusion import encoder
 from backend.app.services.retrieval import prompt_chunks, retrieval
 from backend.app.services.translation import is_vietnamese, translator
@@ -34,9 +35,7 @@ def _summary(frames: list[Frame]) -> dict:
     }
 
 
-@router.post("/search/text")
-def search_by_text(params: TextSearch, request: Request) -> TextSearchResult:
-    note(request, "search.text", params=params.model_dump(exclude_defaults=True) | {"top_k": params.top_k})
+def answer_text(params: TextSearch) -> TextSearchResult:
     prompt = prompt_reader.read(params.query, params.as_typed)
     rows = retrieval.search(prompt.text, params.ocr, params.asr, params.top_k)
     frames = [Frame.from_row(row) for row in rows]
@@ -46,8 +45,24 @@ def search_by_text(params: TextSearch, request: Request) -> TextSearchResult:
         vietnamese = [chunk for chunk in chunks if is_vietnamese(chunk)]
         translated = iter(translator.translate(vietnamese))  # cached by the search above
         reading.translation = " ".join(next(translated) if is_vietnamese(chunk) else chunk for chunk in chunks)
-    note(request, "search.text", result=_summary(frames) | reading.model_dump(exclude_defaults=True, exclude={"searched"}))
     return TextSearchResult(frames=frames, reading=reading)
+
+
+@router.post("/search/text")
+def search_by_text(params: TextSearch, request: Request) -> TextSearchResult:
+    note(request, "search.text", params=params.model_dump(exclude_defaults=True) | {"top_k": params.top_k})
+    stored = examples.answer(params)
+    result = stored or answer_text(params)
+    summary = _summary(result.frames) | result.reading.model_dump(exclude_defaults=True, exclude={"searched"})
+    # Clicks on a sample prompt say nothing about what visitors look for.
+    note(request, "search.text", result=summary | ({"example": True} if stored else {}))
+    return result
+
+
+@router.get("/examples")
+def sample_prompts() -> dict:
+    """What the start page shows: the size of the collection and prompts to try."""
+    return {**library.size(settings.video_groups), "examples": examples.cards()}
 
 
 @router.post("/search/image")

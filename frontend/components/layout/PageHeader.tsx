@@ -2,6 +2,7 @@ import { ReactNode } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { buttonClass } from "@/components/ui/Button";
+import { lastUrl } from "@/lib/searchMemory";
 
 interface PageHeaderProps {
   title: string;
@@ -14,7 +15,7 @@ export default function PageHeader({ title, description, back = false, actions }
   return (
     <div className="mb-5 flex flex-wrap items-center gap-3">
       {back && (
-        <Link href="/search" aria-label="Quay lại tìm kiếm" title="Quay lại tìm kiếm" className={buttonClass({ variant: "secondary", size: "icon" })}>
+        <Link href={lastUrl("/search")} scroll={false} aria-label="Quay lại tìm kiếm" title="Quay lại tìm kiếm" className={buttonClass({ variant: "secondary", size: "icon" })}>
           <ArrowLeft className="size-4" aria-hidden="true" />
         </Link>
       )}

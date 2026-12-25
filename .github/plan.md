@@ -11,12 +11,12 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 - **Đã lên demo thật (22/12):** A2 (gõ không dấu) và tìm theo tiêu đề tin. Commit `9a681fc`, `32228a1`, đã đẩy lên nhánh `minh`, chưa gộp vào `main`. Quay về bản cũ: tag lại image `aic2026-{backend,frontend}:before-limits` (trước khi có giới hạn) hoặc `:before-headlines` thành `latest` rồi `docker compose up -d --no-build`.
 - **X18b và X21 đã chấm xong (24/12, 22:06).** Hai model đã nhúng đủ 68.015 frame, kiểm tra đạt. Không còn job thí nghiệm chạy. Chưa thay chỉ mục thật vì 15 câu thi giảm số cảnh đúng ở hạng 1. Chỉ mục cũ giữ nguyên.
 - **X02 và X07 đã chấm lại ngày 24/12.** Bộ đầy đủ `x02_testset/drafts_reviewed.jsonl` gồm 120 clip đã soát, 35 bị loại. Chỉ chấm với `X02_DRAFTS=$PWD/data_aic/experiments/x02_testset/drafts_kept.jsonl` từ gốc repo (85 clip, L21 26, L22 26, L24 33). Đã có 488 chuỗi mã hóa gồm cả các câu con và 15 câu thật.
-- **Bản mới đã build, chưa mở (25/12).** Gồm A5, A6, X07 (bật mặc định) và bài giảng L25 (X20). Container đã tạo từ image mới nhưng đang dừng, vì demo tắt theo yêu cầu và frontend chạy là tunnel đưa ra công khai. Mở bằng `docker compose start`. Commit trên nhánh `minh`, chưa đẩy lên GitHub.
+- **Demo đang mở (từ 25/12, chủ project đã duyệt).** Gồm A1–A8, X07, bài giảng L25 (X20). Tunnel đưa ra công khai. Quay lại bản trước A3/A4/A7: tag `aic2026-{backend,frontend}:before-start-page` thành `latest` rồi `docker compose up -d --no-build`.
 - **Quay lại bản trước L25.** Tag `aic2026-{backend,frontend}:before-lectures` thành `latest`, rồi `VIDEO_GROUPS=L21,L22,L24 docker compose up -d --no-build`, và xóa các dòng `video_id like "L25%"` trong Milvus `aic2026_fused`. Vector cũ và `fusion_stats.npz` không đổi. Chỉ tắt X07: `SENTENCE_CONTEXT=false`.
 - **X19b đã chấm xong (25/12, 10:05), không đạt.** Không đưa vào demo. Không còn job thí nghiệm chạy. Chi tiết ở "X19b".
-- **Kiểm tra gần nhất (25/12).** 82 test backend, TypeScript và ESLint đạt. Đã thử qua API trong container GPU (bảng ở "X20") và bấm phát thử một slide bằng trình duyệt.
-- **Kế tiếp.** Chờ chủ project mở demo. X18b: xem "Chấm lại 15 câu thật". Nhóm A còn A3, A4, A7.
-- `logs/requests/2026-12-25.jsonl` toàn là câu đo, không phải câu của khách.
+- **Kiểm tra gần nhất (25/12).** 87 test backend, TypeScript và ESLint đạt. A3, A4, A7 đã thử bằng trình duyệt trên bản riêng, cỡ máy tính và điện thoại.
+- **Kế tiếp.** Nhóm A đã xong. Đề xuất, chờ chủ project duyệt: sửa lỗi dịch chữ "lân" (xem "Lỗi dịch chữ lân"). X18b: xem "Chấm lại 15 câu thật".
+- `logs/requests/2026-12-25.jsonl` lẫn câu đo: mọi dòng trước khi demo mở lại (khoảng 12:35) và các dòng có `HeadlessChrome`, `curl` hay `Python-urllib` trong `user_agent`.
 - Có project khác dùng chung GPU: xem `nvidia-smi` trước mỗi job.
 
 ## Tiến độ
@@ -24,7 +24,7 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 | Việc | Trạng thái |
 |---|---|
 | Tranh luận 3 agent, 2 vòng | Xong 22/12 |
-| Nhóm A: sửa demo, không cần GPU | A1, A2, A8 đã lên demo. A5, A6 đã build, chờ mở demo |
+| Nhóm A: sửa demo, không cần GPU | Xong, A1–A8 đã lên demo 25/12 |
 | Nhóm B: thí nghiệm | X01, X03, X04 đạt. X05 gần đạt. X02 đã soát xong. X07 đạt sát ngưỡng khi chỉ dùng ảnh, chưa đạt khi cộng OCR. X07 giảm OCR qua bộ kiểm tra mới, đã có trong backend, bật mặc định. X18a, X18b và X21 đã đo, giữ chỉ mục cũ. X19a và X19b không đạt. X20 đạt, đã tích hợp cùng L25 |
 | Nhóm C: mở rộng | Mục lục bản tin đã có dữ liệu |
 
@@ -46,12 +46,12 @@ Cả ba phe đồng ý làm nhóm này trước tính năng mới.
 
 - [x] **A1. Chặn request làm quá tải demo** (`core/traffic.py`). Mỗi người 60 điểm/phút: tìm chữ 1, tìm ảnh 2, TRAKE 5. Tối đa 8 request cùng lúc mỗi người, 4 việc GPU chạy cùng lúc, 24 chờ. TRAKE có hàng riêng, vì 8 đoạn dài không dấu mất tới 12,6 giây. Tắt "refine" (68 giây/câu, điểm 0,695 so với 0,885). Ảnh tối đa 50 megapixel; trình duyệt tự thu nhỏ ảnh quá lớn. Thử tải: một người xả hơn 6.000 request, người khác vẫn tìm trong 0,15 giây (lúc yên 0,02).
 - [x] **A2. Tiếng Việt không dấu** (lên demo 22/12). Nhận ra, hiện "Đã hiểu là: …" cho người dùng sửa, tự khôi phục dấu bằng `nrl-ai/vn-diacritic-vit5-base` (X01 đạt). Câu từ khoảng 5 từ: tự làm. Câu ngắn hơn: hiện tối đa 3 gợi ý để bấm. Bộ nhận diện (`services/diacritics.py`) dùng hình dạng âm tiết cộng danh sách từ tiếng Anh: không nhầm câu nào trong 326 câu tiếng Anh, nhận ra 202/206 câu Việt. Gợi ý lấy bằng beam search; đáp án đúng nằm trong 3 gợi ý đầu ở 14/16 cụm thử tay.
-- [ ] **A3. Phút đầu tiên.** 5–6 câu mẫu có kết quả tính sẵn, một câu giới thiệu kho video, báo "đang đánh thức model", hiện bản dịch.
-- [ ] **A4. Không mất chỗ.** Truy vấn nằm trong URL, bấm Back vẫn còn kết quả, form thu gọn trên điện thoại.
+- [x] **A3. Phút đầu tiên** (25/12). Trang đầu ghi số video và số giờ, có 6 câu mẫu kèm ảnh (`services/examples.py`). Kết quả câu mẫu tính lúc backend khởi động nên trả lời trong ~1 ms kể cả khi model ngủ, và luôn khớp với kho đang chạy. Trong nhật ký, câu mẫu có `example: true`. Tìm lâu hơn 0,6 giây mà model đang ngủ thì hiện "Đang đánh thức model". Bản dịch đã hiện từ trước.
+- [x] **A4. Không mất chỗ** (25/12). Truy vấn tìm kiếm và TRAKE nằm trong URL (`hooks/useUrlSearch.ts`). Back hiện lại kết quả đã có, đúng vị trí cuộn, không gọi lại backend; nhớ 20 lần tìm gần nhất trong tab. Ảnh không nằm được trong URL: Back vẫn được, tải lại trang thì báo chọn lại ảnh. Trên điện thoại form thu thành một dòng.
 - [x] **A5. Kết quả dễ đọc, đã sửa cục bộ.** Tên và thời lượng từ `media-info` (103/103 có nhãn và thời lượng, một video chỉ có ngày đăng). Lấy ngày phát bản tin trong tên thay vì ngày đăng có thể muộn một ngày. Giữ mã video để đối chiếu. Có thanh mốc khớp để bấm phát khi có nhiều frame, gộp 10 giây theo tùy chọn, ẩn điểm thô và bộ lọc không dữ liệu trừ bộ lọc đang dùng.
 - [x] **A6. Đã sửa cục bộ.** Nhận tối đa 1.000 ký tự, báo lỗi nếu dán quá dài. Đến 500 ký tự xử lý như cũ. Câu dài hơn chia theo khoảng trắng thành đoạn tối đa 96 ký tự, nhúng theo lô, lấy trung bình vector theo độ dài để chỉ cần một lần tìm. OCR vẫn khớp cả câu. Đây là cách đưa phần cuối vào model, không bảo đảm tránh mọi giới hạn token. Bốn câu thi 518–584 ký tự qua API TestClient dùng model thật CPU và kho vector cục bộ đều trả HTTP 200, bản dịch và 10 frame. Chưa có nhãn để kết luận về chất lượng.
 - [x] **A8. Chặn tràn RAM khi model ngủ rồi thức** (lên demo 20:35 ngày 22/12, RAM sau lần ngủ đầu 3,5 GB). Thêm `MALLOC_MMAP_THRESHOLD_: "1048576"` vào `environment` của backend trong `docker-compose.yml`. Lý do ở kết quả X04.
-- [ ] **A7. Trang benchmark** thêm khoảng tin cậy và tách theo nhóm video.
+- [x] **A7. Trang benchmark** (25/12). Khoảng tin cậy 95% bằng bootstrap theo video, 10.000 lần, và bảng theo nhóm L21/L22/L24. Tính lại bằng `python -m backend.scripts.run_benchmark --retrieval-only --groups L21,L22,L24` (CPU cần trần RAM 12 GB, 8 GB bị dừng giữa chừng). Số lệch tối đa 2/206 câu so với lần đo GPU ngày 4/12 trong README. Báo cáo cũ: `benchmarks/report.before-ci.json`. L25 chưa có trong bộ câu hỏi.
 
 ## Nhóm B: thí nghiệm
 
@@ -210,6 +210,10 @@ Qwen3.5-9B mô tả 1.834 cảnh 12 giây của L24, tìm bằng BM25 rồi cộ
 | 85 câu X02 ngắn | 61 | 59 |
 
 - **Bỏ:** tăng 6,2 điểm, ngưỡng là 15, và câu ngắn mất 3 câu. Giữ `captions.jsonl` để dùng lại nếu cần.
+
+### Lỗi dịch chữ "lân", 25/12
+
+envit5 dịch "lân" thành "phosphor" (phốt pho), "horse", "knight"… 27/30 câu có chữ "lân" của X19b bị mất hẳn nghĩa con lân trong bản dịch. Viết "múa lân" thì dịch đúng "lion dance". Có thể là nguyên nhân chính khiến tìm lân yếu, chưa đo. Hướng thử: thay "lân" bằng "con lân múa" trước khi dịch khi câu nói về lân, chấm trên 32 câu X19b (đã khóa) và các bộ cũ.
 
 ### A5 thử gộp mốc thời gian trong hàng kết quả
 

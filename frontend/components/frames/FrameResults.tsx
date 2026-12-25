@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import VideoModal from "@/components/video/VideoModal";
+import { useStoredState } from "@/hooks/useStoredState";
 import { formatTimestamp } from "@/lib/utils";
 import { FrameResult } from "@/types/search";
 import FrameCard from "./FrameCard";
@@ -62,7 +63,7 @@ function MatchTimeline({ frames, onPlay }: { frames: FrameResult[]; onPlay: (fra
 
 export default function FrameResults({ frames }: { frames: FrameResult[] }) {
   const [playing, setPlaying] = useState<FrameResult | null>(null);
-  const [compact, setCompact] = useState(false);
+  const [compact, setCompact] = useStoredState("compact_results", false);
   const groups = useMemo(() => groupByVideo(frames).map(([id, all]) => ({
     id, all, spaced: spacedFrames(all),
   })), [frames]);
@@ -94,7 +95,7 @@ export default function FrameResults({ frames }: { frames: FrameResult[] }) {
               <span className="text-xs text-fg-muted">{videoFrames.length} frame</span>
             </div>
             <MatchTimeline frames={videoFrames} onPlay={setPlaying} />
-            <ul className="flex gap-3 overflow-x-auto pb-2">
+            <ul data-scroll={`row-${id}`} className="flex gap-3 overflow-x-auto pb-2">
               {videoFrames.map((frame, index) => (
                 <li key={frame.frame_id} className="w-52 shrink-0">
                   <FrameCard

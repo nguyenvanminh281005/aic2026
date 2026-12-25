@@ -78,6 +78,12 @@ class VideoLibrary:
             title = f"{title} · Đăng {published}" if title else f"Đăng {published}"
         return title or None, length
 
+    def size(self, groups: list[str]) -> dict:
+        """How many videos of these groups can be played, and their total length where it is known."""
+        videos = [video_id for video_id in self.videos if video_id.split("_")[0] in groups]
+        seconds = sum(self.result_info(video_id)[1] or 0 for video_id in videos)
+        return {"videos": len(videos), "hours": round(seconds / 3600)}
+
     def keyframe_path(self, frame_id: str) -> Path | None:
         try:
             video_id, _ = parse_frame_id(frame_id)

@@ -13,6 +13,7 @@ from backend.app.core.request_log import RequestLogMiddleware
 from backend.app.core.traffic import TrafficLimitMiddleware
 from backend.app.db.vector_store import vector_store
 from backend.app.services.embedding import embedder
+from backend.app.services.examples import examples
 from backend.app.services.headlines import headline_index
 from backend.app.services.pe_core import pe_embedder
 from backend.app.services.lazy_model import IdleUnloader, model_details, model_status
@@ -36,6 +37,7 @@ async def lifespan(_app: FastAPI):
         context_index.load()  # stops the start-up if the embeddings are missing, instead of failing on every search
         if indexed not in (None, context_index.count):
             logger.warning(f"Sentence context has {context_index.count} keyframes, Milvus {indexed}; index again")
+    examples.prepare(search.answer_text)
     yield
     unloader.stop()
 

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { FileSpreadsheet, Gauge, ListOrdered, Search, Target } from "lucide-react";
+import { lastUrl } from "@/lib/searchMemory";
 import { cn } from "@/lib/utils";
 
 const navigation = [
@@ -31,7 +32,9 @@ export default function Header() {
             return (
               <Link
                 key={href}
-                href={href}
+                // From another page, back to the last search; on the page itself, a fresh start.
+                href={active ? href : lastUrl(href)}
+                scroll={false}
                 aria-current={active ? "page" : undefined}
                 aria-label={label}
                 title={label}

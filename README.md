@@ -24,6 +24,7 @@ Built by **Team Peakleball** (AIC2026-205) for the Ho Chi Minh City AI Challenge
 - **Image search:** upload or paste an image, or find frames similar to a result.
 - **TRAKE:** describe a sequence of events and get the video and the keyframe for each one, in order.
 - **Video player:** opens at the exact frame and steps through it frame by frame.
+- **Links:** a search lives in the page address, so it can be shared, and going back returns to the same results.
 - **CSV export:** collect frames into a submission file.
 - **Benchmark page** (`/benchmark`): every measurement below, recomputed by one script.
 

@@ -30,7 +30,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           Bỏ qua đến nội dung
         </a>
         <Header />
-        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto">
+        <main id="main" tabIndex={-1} data-scroll="main" className="min-h-0 flex-1 overflow-y-auto">
           {children}
         </main>
       </body>

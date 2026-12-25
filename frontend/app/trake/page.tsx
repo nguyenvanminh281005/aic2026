@@ -1,19 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Download, ListOrdered } from "lucide-react";
 import Hero from "@/components/layout/Hero";
 import PageHeader from "@/components/layout/PageHeader";
 import Workspace from "@/components/layout/Workspace";
 import TrakeAnswerRow from "@/components/trake/TrakeAnswerRow";
-import TrakeForm from "@/components/trake/TrakeForm";
+import TrakeForm, { MIN_EVENTS } from "@/components/trake/TrakeForm";
 import Alert from "@/components/ui/Alert";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Spinner from "@/components/ui/Spinner";
-import { searchTrake, toErrorMessage } from "@/lib/api";
+import { useScrollMemory } from "@/hooks/useScrollMemory";
+import { useUrlSearch } from "@/hooks/useUrlSearch";
+import { searchTrake } from "@/lib/api";
 import { downloadTextFile } from "@/lib/utils";
-import { TrakeConfig, TrakeSearchResponse } from "@/types/trake";
+import { TrakeConfig } from "@/types/trake";
 
 const PAGE_SIZE = 20;
 
@@ -28,27 +30,47 @@ const DEFAULT_CONFIG: TrakeConfig = {
   max_answers: 100,
 };
 
-export default function TrakePage() {
-  const [events, setEvents] = useState(["", ""]);
-  const [config, setConfig] = useState(DEFAULT_CONFIG);
-  const [response, setResponse] = useState<TrakeSearchResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [visible, setVisible] = useState(PAGE_SIZE);
+const CONFIG_KEYS = Object.keys(DEFAULT_CONFIG) as (keyof TrakeConfig)[];
 
-  const runSearch = async () => {
-    setIsLoading(true);
-    setError(null);
+/** One `e` per event, plus the settings that differ from the defaults. */
+function readParams(params: URLSearchParams) {
+  const config = { ...DEFAULT_CONFIG };
+  for (const key of CONFIG_KEYS) {
+    const value = params.get(key);
+    if (value && Number.isFinite(Number(value))) config[key] = Number(value);
+  }
+  return { events: params.getAll("e"), config };
+}
+
+function writeParams(events: string[], config: TrakeConfig) {
+  const params = new URLSearchParams();
+  for (const event of events) if (event.trim()) params.append("e", event.trim());
+  for (const key of CONFIG_KEYS) if (config[key] !== DEFAULT_CONFIG[key]) params.set(key, String(config[key]));
+  return params;
+}
+
+const runSearch = (params: URLSearchParams) => {
+  const { events, config } = readParams(params);
+  return searchTrake({ events, ...config });
+};
+
+const withBlanks = (events: string[]) => [...events, "", ""].slice(0, Math.max(MIN_EVENTS, events.length));
+
+function TrakeView() {
+  const { params, url, attempt, result: response, error, isLoading, submit } = useUrlSearch(runSearch);
+  const searched = readParams(params);
+  const [events, setEvents] = useState(() => withBlanks(searched.events));
+  const [config, setConfig] = useState(searched.config);
+  const [visible, setVisible] = useState(PAGE_SIZE);
+  const [draftUrl, setDraftUrl] = useState(url);
+  if (draftUrl !== url) {
+    // Another search was opened, for example with the Back button.
+    setDraftUrl(url);
+    setEvents(withBlanks(searched.events));
+    setConfig(searched.config);
     setVisible(PAGE_SIZE);
-    try {
-      setResponse(await searchTrake({ events: events.map((e) => e.trim()).filter(Boolean), ...config }));
-    } catch (searchError) {
-      setResponse(null);
-      setError(toErrorMessage(searchError));
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }
+  useScrollMemory(url, Boolean(response));
 
   const form = (
     <TrakeForm
@@ -57,7 +79,7 @@ export default function TrakePage() {
       isLoading={isLoading}
       onEventsChange={setEvents}
       onConfigChange={(patch) => setConfig((current) => ({ ...current, ...patch }))}
-      onSubmit={runSearch}
+      onSubmit={() => submit(writeParams(events, config))}
     />
   );
 
@@ -70,7 +92,7 @@ export default function TrakePage() {
   }
 
   return (
-    <Workspace sidebar={form}>
+    <Workspace sidebar={form} summary={searched.events.join(" → ")} searchKey={`${attempt} ${url}`}>
       {isLoading && <Spinner label="Đang tìm và tinh chỉnh chuỗi sự kiện..." />}
       {!isLoading && error && <Alert>{error}</Alert>}
 
@@ -130,5 +152,13 @@ export default function TrakePage() {
         </div>
       )}
     </Workspace>
+  );
+}
+
+export default function TrakePage() {
+  return (
+    <Suspense fallback={<Spinner />}>
+      <TrakeView />
+    </Suspense>
   );
 }
