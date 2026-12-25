@@ -15,7 +15,18 @@ export interface RetrievalMetrics {
   "ndcg@10": number;
   mrr: number;
   "video_recall@10"?: number;
-  [key: string]: number | undefined;
+}
+
+/** One set of queries, with a 95% interval per metric in reports since 25/12/2026. */
+export interface RetrievalScores extends RetrievalMetrics {
+  videos?: number;
+  ci95?: Partial<Record<RetrievalMetric, [low: number, high: number]>>;
+}
+
+export type RetrievalMetric = Exclude<keyof RetrievalMetrics, "queries">;
+
+export interface RetrievalSetup extends RetrievalScores {
+  groups?: Record<string, RetrievalScores>;
 }
 
 export interface TrakeScores {
@@ -48,7 +59,9 @@ export interface BenchmarkReport {
   };
   index: { keyframes: number; videos: number; type: string; embeddings_mb: number };
   dataset: { description: string; queries: number; events: number; window_seconds: number };
-  retrieval: Record<string, RetrievalMetrics>;
+  retrieval: Record<string, RetrievalSetup>;
+  /** When the retrieval scores were refreshed after the rest of the report. */
+  retrieval_measured?: { at: string; device: string };
   ann: {
     current: string;
     hnsw_params: Record<string, number>;

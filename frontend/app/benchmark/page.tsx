@@ -10,7 +10,7 @@ import EmptyState from "@/components/ui/EmptyState";
 import Spinner from "@/components/ui/Spinner";
 import { useAsync } from "@/hooks/useAsync";
 import { getBenchmarkReport } from "@/lib/api";
-import { Latency, RetrievalMetrics, TrakeScores } from "@/types/benchmark";
+import { Latency, RetrievalMetric, RetrievalScores, TrakeScores } from "@/types/benchmark";
 
 const LANGUAGES: Record<string, string> = {
   en: "Tiếng Anh · chỉ SigLIP2",
@@ -20,7 +20,12 @@ const LANGUAGES: Record<string, string> = {
   vi_fused: "Tiếng Việt · có dịch, SigLIP2 + PE-Core (mặc định)",
 };
 const DEFAULT_RETRIEVAL = new Set(["en_fused", "vi_fused"]);
-const RETRIEVAL_COLUMNS = ["recall@1", "recall@5", "recall@10", "recall@100", "ndcg@10", "mrr", "video_recall@10"];
+const RETRIEVAL_COLUMNS: RetrievalMetric[] = ["recall@1", "recall@5", "recall@10", "recall@100", "ndcg@10", "mrr", "video_recall@10"];
+const GROUPS: Record<string, string> = {
+  L21: "L21 · 60 Giây Sáng",
+  L22: "L22 · 60 Giây Chiều",
+  L24: "L24 · Múa lân",
+};
 const LATENCY_LABELS: Record<string, string> = {
   text_encode_siglip: "Mã hóa câu truy vấn, chỉ SigLIP2 (GPU)",
   text_encode: "Mã hóa câu truy vấn, SigLIP2 + PE-Core (GPU)",
@@ -39,9 +44,31 @@ const MEMORY_LABELS: Record<string, string> = {
   translator_weights_gb: "VRAM: model dịch",
 };
 
+const GROUP_COLUMNS: { header: string; lang: string; metric: RetrievalMetric }[] = [
+  { header: "Recall@1 (EN)", lang: "en_fused", metric: "recall@1" },
+  { header: "Recall@10 (EN)", lang: "en_fused", metric: "recall@10" },
+  { header: "Recall@1 (VI)", lang: "vi_fused", metric: "recall@1" },
+  { header: "Recall@10 (VI)", lang: "vi_fused", metric: "recall@10" },
+];
+
 const loadReport = () => getBenchmarkReport();
 /** Fixed decimals keep table columns aligned. */
 const fixed = (value: number, digits = 3) => value.toFixed(digits);
+
+/** A score with its 95% interval underneath, when the report has one. */
+function Score({ scores, metric }: { scores?: RetrievalScores; metric: RetrievalMetric }) {
+  const interval = scores?.ci95?.[metric];
+  return (
+    <>
+      {fixed(scores?.[metric] ?? 0)}
+      {interval && (
+        <span className="block whitespace-nowrap text-xs font-normal text-fg-muted">
+          {fixed(interval[0], 2)}–{fixed(interval[1], 2)}
+        </span>
+      )}
+    </>
+  );
+}
 
 function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
   return (
@@ -79,6 +106,9 @@ export default function BenchmarkPage() {
     isDefault: row.variant.includes("(mặc định)"),
   }));
   const retrievalRows = Object.entries(report.retrieval).map(([lang, metrics]) => ({ lang, metrics }));
+  const byGroup = report.retrieval.en_fused?.groups;
+  const groupRows = Object.keys(byGroup ?? {});
+  const measured = report.retrieval_measured;
   const latencyRows = Object.entries(report.latency).map(([name, value]) => ({ name, value }));
   const generated = new Date(report.generated_at).toLocaleString("vi-VN");
 
@@ -108,11 +138,32 @@ export default function BenchmarkPage() {
             ...RETRIEVAL_COLUMNS.map((key) => ({
               header: key === "video_recall@10" ? "Đúng video @10" : key.replace("recall", "Recall").replace("ndcg", "nDCG").replace("mrr", "MRR"),
               numeric: true,
-              cell: (row: { metrics: RetrievalMetrics }) => fixed(row.metrics[key] ?? 0),
+              cell: (row: { metrics: RetrievalScores }) => <Score scores={row.metrics} metric={key} />,
             })),
           ]}
-          note="Recall@K: tỉ lệ truy vấn có frame đúng trong K kết quả đầu. nDCG@10 thưởng cho việc xếp frame đúng lên cao. MRR: trung bình nghịch đảo thứ hạng của frame đúng đầu tiên."
+          note="Recall@K: tỉ lệ truy vấn có frame đúng trong K kết quả đầu. nDCG@10 thưởng cho việc xếp frame đúng lên cao. MRR: trung bình nghịch đảo thứ hạng của frame đúng đầu tiên. Số nhỏ là khoảng tin cậy 95%, tính bằng cách lấy mẫu lại theo từng video 10.000 lần: nếu bộ câu hỏi lấy từ những video khác cùng loại thì điểm thường rơi vào khoảng đó."
         />
+        {groupRows.length > 0 && (
+          <MetricTable
+            caption="Theo nhóm video, cấu hình mặc định"
+            rows={groupRows}
+            rowKey={(group) => group}
+            columns={[
+              { header: "Nhóm", cell: (group) => GROUPS[group] ?? group },
+              { header: "Truy vấn", numeric: true, cell: (group) => String(byGroup?.[group].queries) },
+              { header: "Video", numeric: true, cell: (group) => String(byGroup?.[group].videos) },
+              ...GROUP_COLUMNS.map(({ header, lang, metric }) => ({
+                header,
+                numeric: true,
+                cell: (group: string) => <Score scores={report.retrieval[lang].groups?.[group]} metric={metric} />,
+              })),
+            ]}
+            note={
+              "Múa lân khó hơn hẳn bản tin. Nhóm này có ít video trong bộ câu hỏi nên khoảng tin cậy rất rộng." +
+              (measured ? ` Hai bảng này tính lại ngày ${new Date(measured.at).toLocaleDateString("vi-VN")}. Bài giảng (L25) thêm vào sau nên chưa có trong bộ câu hỏi.` : "")
+            }
+          />
+        )}
       </Section>
 
       {report.second_model && (

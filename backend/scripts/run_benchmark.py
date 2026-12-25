@@ -7,6 +7,9 @@ build_trake_benchmark.py. Run it on the host (needs GPU, Milvus and the .npz
 embeddings) under a memory cap:
 
     systemd-run --user --scope -p MemoryMax=8G python -m backend.scripts.run_benchmark
+
+`--retrieval-only` refreshes just the frame retrieval scores of an existing report, on the
+video groups given by `--groups`. It needs no Milvus and also runs on the CPU.
 """
 
 import argparse
@@ -23,7 +26,7 @@ import numpy as np
 from loguru import logger
 from PIL import Image
 
-from backend.app.core.config import settings
+from backend.app.core.config import settings, split_csv
 from backend.app.core.library import library
 from backend.app.db.vector_store import INDEX_PARAMS, INDEX_TYPE, TEXT_FIELDS, VectorStore, vector_store
 from backend.app.services.embedding import embedder
@@ -106,35 +109,108 @@ def gpu_peak(fn) -> float:
     return round(torch.cuda.max_memory_allocated() / 2**30, 3)
 
 
+RESAMPLES = 10_000
+
+
+def summarize(video_ids: list[str], scores: dict[str, list[float]]) -> dict:
+    """Mean of every metric with a 95% bootstrap interval.
+
+    Whole videos are resampled, not single descriptions: descriptions of one video are easy or hard together,
+    and treating them as independent would make the interval too narrow.
+    """
+    names, owner = np.unique(video_ids, return_inverse=True)
+    counts = np.bincount(owner, minlength=len(names))
+    draws = np.random.default_rng(0).integers(len(names), size=(RESAMPLES, len(names)))
+    metrics, intervals = {}, {}
+    for name, values in scores.items():
+        totals = np.bincount(owner, weights=values, minlength=len(names))
+        resampled = totals[draws].sum(axis=1) / counts[draws].sum(axis=1)
+        metrics[name] = round(float(np.mean(values)), 4)
+        intervals[name] = [round(float(edge), 4) for edge in np.percentile(resampled, [2.5, 97.5])]
+    return {"queries": len(video_ids), "videos": len(names), **metrics, "ci95": intervals}
+
+
 def retrieval_metrics(queries, videos, lang: str, encoder, store=vector_store) -> dict:
     """Each event description is a query; its relevant keyframes are those inside the ground-truth window."""
     events = [(q["video_id"], e) for q in queries for e in q["events"]]
     vectors = encoder.encode_texts([e[lang] for _, e in events])
     results = store.search(vectors, max(K_VALUES))
-    recall = {k: 0.0 for k in K_VALUES}
-    ndcg, mrr, video_hit = [], [], 0.0
+    scores = {name: [] for name in (*(f"recall@{k}" for k in K_VALUES), "ndcg@10", "mrr", "video_recall@10")}
     for (video_id, event), hits in zip(events, results):
         start, end = event["window"]
         relevant = [h["video_id"] == video_id and start <= h["frame_idx"] <= end for h in hits]
-        video_hit += any(h["video_id"] == video_id for h in hits[:10])
+        scores["video_recall@10"].append(float(any(h["video_id"] == video_id for h in hits[:10])))
         first = next((rank for rank, rel in enumerate(relevant, 1) if rel), None)
         for k in K_VALUES:
-            recall[k] += first is not None and first <= k
-        mrr.append(1 / first if first else 0.0)
+            scores[f"recall@{k}"].append(float(first is not None and first <= k))
+        scores["mrr"].append(1 / first if first else 0.0)
         # Binary nDCG@10; the ideal list puts every relevant keyframe that exists first.
         frames = videos[video_id]["frame_idx"]
         total_relevant = int(((frames >= start) & (frames <= end)).sum())
         dcg = sum(1 / np.log2(rank + 1) for rank, rel in enumerate(relevant[:10], 1) if rel)
         ideal = sum(1 / np.log2(rank + 1) for rank in range(1, min(total_relevant, 10) + 1))
-        ndcg.append(dcg / ideal if ideal else 0.0)
-    n = len(events)
+        scores["ndcg@10"].append(dcg / ideal if ideal else 0.0)
+    video_ids = [video_id for video_id, _ in events]
+    groups = {}
+    for group in sorted({video_id.split("_")[0] for video_id in video_ids}):
+        rows = [i for i, video_id in enumerate(video_ids) if video_id.startswith(f"{group}_")]
+        groups[group] = summarize([video_ids[i] for i in rows], {k: [v[i] for i in rows] for k, v in scores.items()})
+    return {**summarize(video_ids, scores), "groups": groups}
+
+
+def retrieval_table(queries, siglip_videos, siglip_encoder, query_encoder, fused_encoder, fused_store=vector_store) -> dict:
+    siglip_store = MemoryStore(siglip_videos)
     return {
-        "queries": n,
-        **{f"recall@{k}": round(recall[k] / n, 4) for k in K_VALUES},
-        "ndcg@10": round(float(np.mean(ndcg)), 4),
-        "mrr": round(float(np.mean(mrr)), 4),
-        "video_recall@10": round(video_hit / n, 4),
+        "en": retrieval_metrics(queries, siglip_videos, "en", siglip_encoder, siglip_store),
+        "en_fused": retrieval_metrics(queries, siglip_videos, "en", fused_encoder, fused_store),
+        "vi": retrieval_metrics(queries, siglip_videos, "vi", siglip_encoder, siglip_store),
+        "vi_translated": retrieval_metrics(queries, siglip_videos, "vi", query_encoder, siglip_store),
+        "vi_fused": retrieval_metrics(queries, siglip_videos, "vi", fused_encoder, fused_store),
     }
+
+
+def retrieval_improvements(retrieval: dict, latency: dict) -> list[dict]:
+    en, en_fused = retrieval["en"], retrieval["en_fused"]
+    vi, vi_translated, vi_fused = retrieval["vi"], retrieval["vi_translated"], retrieval["vi_fused"]
+    return [
+        {
+            "area": "Model thứ hai",
+            "title": "Tìm frame bằng câu tiếng Anh: nDCG@10",
+            "before": en["ndcg@10"], "after": en_fused["ndcg@10"], "unit": "", "higher_is_better": True,
+            "detail": f"Trộn SigLIP2 với PE-Core L/14-336 theo z-score ({settings.SIGLIP_WEIGHT:g}/{1 - settings.SIGLIP_WEIGHT:g}); "
+                      f"Recall@1 {en['recall@1']} → {en_fused['recall@1']}. Thêm p50 "
+                      f"{latency['text_encode']['p50_ms'] - latency['text_encode_siglip']['p50_ms']:.0f} ms mỗi truy vấn.",
+        },
+        {
+            "area": "Tiếng Việt",
+            "title": "Tìm frame bằng câu tiếng Việt: Recall@1",
+            "before": vi["recall@1"], "after": vi_fused["recall@1"], "unit": "", "higher_is_better": True,
+            "detail": f"Dịch sang tiếng Anh bằng envit5: {vi['recall@1']} → {vi_translated['recall@1']}; "
+                      f"thêm PE-Core: → {vi_fused['recall@1']}. nDCG@10 {vi['ndcg@10']} → {vi_fused['ndcg@10']}.",
+        },
+    ]
+
+
+def refresh_retrieval(queries, siglip_videos, fused_videos, output: Path) -> None:
+    """Replaces the retrieval scores of an existing report, which must describe the same keyframes."""
+    report = json.loads(output.read_text())
+    keyframes = sum(len(v["frame_idx"]) for v in fused_videos.values())
+    if keyframes != report["index"]["keyframes"]:
+        raise SystemExit(f"The report covers {report['index']['keyframes']} keyframes, not {keyframes}; check --groups")
+    translator = Translator(settings.TRANSLATION_MODEL)
+    query_encoder = QueryEncoder(embedder, translator, settings.TRANSLATION_WEIGHT)
+    fused_encoder = FusedEncoder(space, siglip_text=query_encoder, pe=pe_embedder, translator=translator, siglip=embedder)
+    # The served index is exact (FLAT), so exact search in memory gives the same ranking.
+    table = retrieval_table(queries, siglip_videos, embedder, query_encoder, fused_encoder, MemoryStore(fused_videos))
+    for name, metrics in table.items():
+        old = report["retrieval"].get(name, {})
+        logger.info(f"{name}: " + ", ".join(f"{k} {old.get(k)} -> {metrics[k]}" for k in ("recall@1", "recall@10", "ndcg@10")))
+    report["retrieval"] = table
+    report["retrieval_measured"] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "device": embedder.device}
+    cards = {card["title"]: card for card in retrieval_improvements(table, report["latency"])}
+    report["improvements"] = [cards.get(card["title"], card) for card in report["improvements"]]
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    logger.info(f"Wrote {output}")
 
 
 ANN_EF_VALUES = (200, 400, 800, 1600)
@@ -319,12 +395,16 @@ def main():
     parser.add_argument("--benchmark", default=str(settings.DATA_DIR / "benchmarks" / "trake_synthetic.json"))
     parser.add_argument("--refine", type=int, default=10, help="Queries for the slow refinement comparison; 0 keeps the previous result")
     parser.add_argument("--output", default=str(settings.DATA_DIR / "benchmarks" / "report.json"))
+    parser.add_argument("--groups", default=settings.VIDEO_GROUPS, help="Video groups to search, e.g. L21,L22,L24")
+    parser.add_argument("--retrieval-only", action="store_true", help="Refresh only the retrieval scores of the report")
     args = parser.parse_args()
     logger.disable("backend.app.services.trake")
 
     benchmark = json.loads(Path(args.benchmark).read_text())
     queries = benchmark["queries"]
-    siglip_videos, fused_videos = views(load_keyframe_embeddings())
+    siglip_videos, fused_videos = views(load_keyframe_embeddings(groups=split_csv(args.groups)))
+    if args.retrieval_only:
+        return refresh_retrieval(queries, siglip_videos, fused_videos, Path(args.output))
     matrix = np.concatenate([v["embedding"] for v in fused_videos.values()])
     frame_ids = [f"{vid}_frame_{f:06d}" for vid, v in fused_videos.items() for f in v["frame_idx"]]
 
@@ -390,14 +470,7 @@ def main():
     )
 
     logger.info("Retrieval quality")
-    siglip_store = MemoryStore(siglip_videos)
-    retrieval = {
-        "en": retrieval_metrics(queries, siglip_videos, "en", embedder, siglip_store),
-        "en_fused": retrieval_metrics(queries, siglip_videos, "en", fused_encoder),
-        "vi": retrieval_metrics(queries, siglip_videos, "vi", embedder, siglip_store),
-        "vi_translated": retrieval_metrics(queries, siglip_videos, "vi", query_encoder, siglip_store),
-        "vi_fused": retrieval_metrics(queries, siglip_videos, "vi", fused_encoder),
-    }
+    retrieval = retrieval_table(queries, siglip_videos, embedder, query_encoder, fused_encoder)
     logger.info("ANN accuracy")
     ann = ann_recall(queries, fused_videos, matrix, frame_ids, fused_encoder)
     logger.info("TRAKE variants")
@@ -412,8 +485,6 @@ def main():
 
     baseline = trake_rows[0]
     default = next(row for row in trake_rows if row["variant"] == FUSED_VARIANT)
-    en, en_fused = retrieval["en"], retrieval["en_fused"]
-    vi, vi_translated, vi_fused = retrieval["vi"], retrieval["vi_translated"], retrieval["vi_fused"]
     ann_by_ef = {row["ef"]: row for row in ann["rows"]}
     served = ann["rows"][-1]
     improvements = [
@@ -425,21 +496,7 @@ def main():
             "detail": f"HNSW ef={PREVIOUS_EF} → {INDEX_TYPE} (so với từng vector, kết quả chính xác); độ trễ p50 "
                       f"{ann_by_ef[PREVIOUS_EF]['p50_ms']} → {served['p50_ms']} ms.",
         },
-        {
-            "area": "Model thứ hai",
-            "title": "Tìm frame bằng câu tiếng Anh: nDCG@10",
-            "before": en["ndcg@10"], "after": en_fused["ndcg@10"], "unit": "", "higher_is_better": True,
-            "detail": f"Trộn SigLIP2 với PE-Core L/14-336 theo z-score ({settings.SIGLIP_WEIGHT:g}/{1 - settings.SIGLIP_WEIGHT:g}); "
-                      f"Recall@1 {en['recall@1']} → {en_fused['recall@1']}. Thêm p50 "
-                      f"{latency['text_encode']['p50_ms'] - latency['text_encode_siglip']['p50_ms']:.0f} ms mỗi truy vấn.",
-        },
-        {
-            "area": "Tiếng Việt",
-            "title": "Tìm frame bằng câu tiếng Việt: Recall@1",
-            "before": vi["recall@1"], "after": vi_fused["recall@1"], "unit": "", "higher_is_better": True,
-            "detail": f"Dịch sang tiếng Anh bằng envit5: {vi['recall@1']} → {vi_translated['recall@1']}; "
-                      f"thêm PE-Core: → {vi_fused['recall@1']}. nDCG@10 {vi['ndcg@10']} → {vi_fused['ndcg@10']}.",
-        },
+        *retrieval_improvements(retrieval, latency),
         {
             "area": "TRAKE",
             "title": "Điểm TRAKE tiếng Anh (mean R@1,5,20,50,100)",
