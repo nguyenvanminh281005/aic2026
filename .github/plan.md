@@ -13,9 +13,9 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 - **X02 và X07 đã chấm lại ngày 24/12.** Bộ đầy đủ `x02_testset/drafts_reviewed.jsonl` gồm 120 clip đã soát, 35 bị loại. Chỉ chấm với `X02_DRAFTS=$PWD/data_aic/experiments/x02_testset/drafts_kept.jsonl` từ gốc repo (85 clip, L21 26, L22 26, L24 33). Đã có 488 chuỗi mã hóa gồm cả các câu con và 15 câu thật.
 - **Bản mới đã build, chưa mở (25/12).** Gồm A5, A6, X07 (bật mặc định) và bài giảng L25 (X20). Container đã tạo từ image mới nhưng đang dừng, vì demo tắt theo yêu cầu và frontend chạy là tunnel đưa ra công khai. Mở bằng `docker compose start`. Commit trên nhánh `minh`, chưa đẩy lên GitHub.
 - **Quay lại bản trước L25.** Tag `aic2026-{backend,frontend}:before-lectures` thành `latest`, rồi `VIDEO_GROUPS=L21,L22,L24 docker compose up -d --no-build`, và xóa các dòng `video_id like "L25%"` trong Milvus `aic2026_fused`. Vector cũ và `fusion_stats.npz` không đổi. Chỉ tắt X07: `SENTENCE_CONTEXT=false`.
-- **X19b đang chạy (bắt đầu 08:42 ngày 25/12, chủ project đã cho dùng GPU).** `x19_lion/scenes/describe.py` mô tả 1.835 cảnh L24 bằng qwen3.5:9b, khoảng 3,2 giây mỗi cảnh, chạy lại thì làm tiếp phần còn thiếu. Xong thì chạy `x19_lion/scenes/score.py run` (đã viết và khóa trước khi có đủ mô tả, mã băm ở `score.sha256`; cần `PYTHONPATH=$PWD`, `CUDA_VISIBLE_DEVICES=`). Chỉ tích hợp nếu in `PASS`.
+- **X19b đã chấm xong (25/12, 10:05), không đạt.** Không đưa vào demo. Không còn job thí nghiệm chạy. Chi tiết ở "X19b".
 - **Kiểm tra gần nhất (25/12).** 82 test backend, TypeScript và ESLint đạt. Đã thử qua API trong container GPU (bảng ở "X20") và bấm phát thử một slide bằng trình duyệt.
-- **Kế tiếp.** Chấm X19b. X18b: xem "Chấm lại 15 câu thật". Nhóm A còn A3, A4, A7.
+- **Kế tiếp.** Chờ chủ project mở demo. X18b: xem "Chấm lại 15 câu thật". Nhóm A còn A3, A4, A7.
 - `logs/requests/2026-12-25.jsonl` toàn là câu đo, không phải câu của khách.
 - Có project khác dùng chung GPU: xem `nvidia-smi` trước mỗi job.
 
@@ -25,7 +25,7 @@ Người dùng tìm ra khoảnh khắc mình cần nhanh hơn, và khách vào d
 |---|---|
 | Tranh luận 3 agent, 2 vòng | Xong 22/12 |
 | Nhóm A: sửa demo, không cần GPU | A1, A2, A8 đã lên demo. A5, A6 đã build, chờ mở demo |
-| Nhóm B: thí nghiệm | X01, X03, X04 đạt. X05 gần đạt. X02 đã soát xong. X07 đạt sát ngưỡng khi chỉ dùng ảnh, chưa đạt khi cộng OCR. X07 giảm OCR qua bộ kiểm tra mới, đã có trong backend, bật mặc định. X18a, X18b và X21 đã đo, giữ chỉ mục cũ. X19a không đạt, X19b đang chạy. X20 đạt, đã tích hợp cùng L25 |
+| Nhóm B: thí nghiệm | X01, X03, X04 đạt. X05 gần đạt. X02 đã soát xong. X07 đạt sát ngưỡng khi chỉ dùng ảnh, chưa đạt khi cộng OCR. X07 giảm OCR qua bộ kiểm tra mới, đã có trong backend, bật mặc định. X18a, X18b và X21 đã đo, giữ chỉ mục cũ. X19a và X19b không đạt. X20 đạt, đã tích hợp cùng L25 |
 | Nhóm C: mở rộng | Mục lục bản tin đã có dữ liệu |
 
 ## Hiện trạng đo được (trước các thay đổi ngày 22/12)
@@ -196,6 +196,20 @@ Gộp 3 cảnh đầu của bốn cách, xáo trộn, che tên cách, Claude ch�
 ### X19a thử theo tên đoàn, 24/12
 
 `data_aic/experiments/x19_lion/README.md` và `protocol.md`. Cộng điểm BM25 có điều kiện từ tiêu đề 43 video lân làm video top 5 trên 33 câu dài giảm 21 → 20, chỉ còn 19 nếu yêu cầu xuất hiện trong 100 frame trả về. Câu thật Tan-2 có 100/100 kết quả từ cùng một video sai vì khớp nhầm sau khi bỏ dấu. Biến thể chỉ cộng cho một frame và yêu cầu cụm ba âm tiết không kích hoạt lần nào trên 310 câu. Không dùng mức tăng 11 → 37/37 của câu tổng hợp viết từ chính tiêu đề để ra quyết định. Không triển khai.
+
+### X19b: mô tả từng cảnh video lân, 25/12
+
+Qwen3.5-9B mô tả 1.834 cảnh 12 giây của L24, tìm bằng BM25 rồi cộng vào điểm của demo. 32 câu và script chấm khóa trước khi có đủ mô tả. `x19_lion/scenes/`.
+
+| Video top 5 | Demo | Thêm mô tả, trọng số 2 |
+|---|---|---|
+| 32 câu về lân | 22 | 24 |
+| Riêng 16 câu không dùng để chọn trọng số | 11 | 12 |
+| 15 câu thật | 15 | 15 |
+| 85 câu X02 dài | 70 | 74 |
+| 85 câu X02 ngắn | 61 | 59 |
+
+- **Bỏ:** tăng 6,2 điểm, ngưỡng là 15, và câu ngắn mất 3 câu. Giữ `captions.jsonl` để dùng lại nếu cần.
 
 ### A5 thử gộp mốc thời gian trong hàng kết quả
 
